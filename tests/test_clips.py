@@ -122,6 +122,36 @@ class EditTests(unittest.TestCase):
             cmd = clips.edit_command(Path("in.mp4"), Path("l.png"), Path("o.mp4"), p, INFO, subs=f)
             self.assertIn(f"subtitles=f={f}:fontsdir=", cmd[cmd.index("-filter_complex") + 1])
 
+    def test_subscribe_card_fades_in_at_the_end(self):
+        p = clips.clean_plan(RAW, 60, CFG)
+        length = p["end"] - p["start"]
+        cmd = clips.edit_command(Path("in.mp4"), Path("l.png"), Path("o.mp4"), p, INFO, card=Path("c.png"), card_s=2.5)
+        self.assertEqual(cmd[cmd.index("c.png") - 3:cmd.index("c.png") + 1], ["-loop", "1", "-i", "c.png"])
+        f = cmd[cmd.index("-filter_complex") + 1]
+        self.assertIn(f"[2:v]format=rgba,fade=t=in:st={length - 2.5:.2f}", f)
+        self.assertIn(f"enable='gte(t,{length - 2.5:.2f})',format=yuv420p[v]", f)
+        quiet = clips.edit_command(Path("in.mp4"), Path("l.png"), Path("o.mp4"), p, dict(INFO, audio=False), Path("v.wav"), 3.0,
+                                   card=Path("c.png"), card_s=2.5)
+        f = quiet[quiet.index("-filter_complex") + 1]
+        self.assertIn("[4:v]format=rgba", f)                # after the clip, the title, the voice and the silence
+        self.assertIn("[3:a]aresample", f)
+        plain = clips.edit_command(Path("in.mp4"), Path("l.png"), Path("o.mp4"), p, INFO)
+        self.assertNotIn("fade=", plain[plain.index("-filter_complex") + 1])  # no card asked for: none drawn
+
+    def test_subscribe_card_sits_between_the_title_and_the_captions(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as d:
+            box = Image.open(clips.subscribe_card("GTA 6", Path(d) / "c.png")).getbbox()
+        self.assertGreater(box[1], clips.PICTURE_Y)                         # under the title
+        self.assertLess(box[3], clips.CAPTION_Y[False] - 60)                # over the captions
+        self.assertGreater(box[0], 100)
+        self.assertLess(box[2], 980)                                        # clear of the Shorts buttons on the right
+
+    def test_youtube_description_asks_to_subscribe(self):
+        d = clips.youtube_description("would you bail? #gta6", CFG)
+        self.assertTrue(d.startswith("would you bail? #gta6\n\n"))
+        self.assertIn("Subscribe for new GTA 6 clips every day", d)
+
     def test_title_layer_is_drawn(self):
         from PIL import Image
         with tempfile.TemporaryDirectory() as d:

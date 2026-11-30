@@ -11,6 +11,7 @@ Each clip:
   2. ffmpeg builds the 1080x1920 video: the gameplay over a blurred copy of itself, the big hook title on from
      the first frame (yellow key words), the streamer's credit under the picture, the game's own sound. When the
      stream has a webcam (worker/facecam.py finds it), the streamer's face goes across the top, the game under it.
+     A red "SUBSCRIBE" card pops up over the last seconds (11-30: thousands of views, 2 subscribers).
   3. Only with voice_hook on (off since 11-25): a narrator (the daily videos' Gemini voice) says the hook line first.
      What the streamer says is put on screen a few words at a time (Whisper, run on this Mac, times each word).
   4. It posts to TikTok and Instagram through the same logged-in Chrome profiles as the daily videos.
@@ -82,6 +83,7 @@ DEFAULTS = {"enabled": True,
             "facecam": True,                # the streamer's webcam on top, the game under it (when the stream has one)
             "voice_hook": False,            # True = an AI narrator says one hook line over the first seconds; off
                                             # (user, 11-25: only the game and the streamer talking)
+            "subscribe_card": 2.5,          # seconds at the end with the "SUBSCRIBE" card (0 = none); the clips only go to YouTube
             "ai_label": False}              # real gameplay footage, not AI-made video
 
 
@@ -257,6 +259,11 @@ def caption_for(plan: dict, credit: str, site: str = "twitch") -> str:
     return f"{plan['caption']}{by} " + " ".join("#" + t for t in plan["hashtags"])
 
 
+def youtube_description(caption: str, cfg: dict) -> str:
+    """The Short's description: the caption, then the ask to subscribe (links in Shorts descriptions don't click)."""
+    return f"{caption}\n\nSubscribe for new {cfg.get('game') or 'GTA 6'} clips every day."
+
+
 # ── 2. the vertical video ────────────────────────────────────────────────────
 TITLE_FONT = ("/System/Library/Fonts/Supplemental/Impact.ttf", 0)
 SMALL_FONT = ("/System/Library/Fonts/Avenir Next Condensed.ttc", 8)
@@ -313,6 +320,27 @@ def overlay(plan: dict, credit: str, out: Path, tall: bool = False, site: str = 
         cy = PICTURE_Y + PICTURE_H + 26 if not tall else 1440
         d.rounded_rectangle(((W - tw) / 2 - 26, cy, (W + tw) / 2 + 26, cy + 70), radius=35, fill=(0, 0, 0, 170))
         d.text(((W - tw) / 2, cy + 8), text, font=f2, fill=WHITE)
+    img.save(out)
+    return out
+
+
+CARD_Y = 1010                           # the card's middle: the seam between webcam and game, clear of title and captions
+RED = (255, 0, 0, 255)
+
+
+def subscribe_card(game: str, out: Path) -> Path:
+    """The end card, a see-through full frame: "NEW <GAME> CLIPS EVERY DAY" over a red SUBSCRIBE button."""
+    from PIL import Image, ImageDraw
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    f1, f2 = _font(TITLE_FONT, 66), _font(TITLE_FONT, 104)
+    top = f"NEW {game.upper()} CLIPS EVERY DAY"
+    d.text(((W - d.textlength(top, font=f1)) / 2, CARD_Y - 150), top, font=f1, fill=WHITE, stroke_width=7, stroke_fill=(0, 0, 0, 255))
+    bw = d.textlength("SUBSCRIBE", font=f2) + 140
+    box = ((W - bw) / 2, CARD_Y - 50, (W + bw) / 2, CARD_Y + 100)
+    d.rounded_rectangle((box[0] - 6, box[1] - 6, box[2] + 6, box[3] + 6), radius=81, fill=(0, 0, 0, 200))   # a dark edge for bright game
+    d.rounded_rectangle(box, radius=75, fill=RED)
+    d.text(((W - d.textlength("SUBSCRIBE", font=f2)) / 2, CARD_Y - 40), "SUBSCRIBE", font=f2, fill=WHITE)
     img.save(out)
     return out
 
@@ -419,9 +447,10 @@ def wav_seconds(path: Path) -> float:
 
 
 def edit_command(src: Path, layer: Path, out: Path, plan: dict, info: dict, voice: Optional[Path] = None,
-                 voice_s: float = 0, subs: Optional[Path] = None, cam: Optional[tuple] = None) -> list[str]:
-    """The ffmpeg call: blurred backdrop + the picture (or the webcam over the game, with `cam`) + the title layer;
-    the clip's sound, ducked under the hook."""
+                 voice_s: float = 0, subs: Optional[Path] = None, cam: Optional[tuple] = None,
+                 card: Optional[Path] = None, card_s: float = 0) -> list[str]:
+    """The ffmpeg call: blurred backdrop + the picture (or the webcam over the game, with `cam`) + the title layer
+    (+ the subscribe `card`, fading in `card_s` seconds before the end); the clip's sound, ducked under the hook."""
     length = plan["end"] - plan["start"]
     tall = info["h"] > info["w"]
     cmd = [wv.ffmpeg(), "-loglevel", "error", "-y", "-ss", f"{plan['start']:.2f}", "-t", f"{length:.2f}", "-i", str(src),
@@ -430,6 +459,9 @@ def edit_command(src: Path, layer: Path, out: Path, plan: dict, info: dict, voic
         cmd += ["-i", str(voice)]
     if not info["audio"]:
         cmd += ["-f", "lavfi", "-t", f"{length:.2f}", "-i", "anullsrc=r=48000:cl=stereo"]
+    card_in = 2 + bool(voice) + (not info["audio"])
+    if card:
+        cmd += ["-loop", "1", "-i", str(card)]
     cover = f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H}"
     if tall:
         video = f"[0:v]fps=30,{cover},setsar=1[v0]"
@@ -448,7 +480,12 @@ def edit_command(src: Path, layer: Path, out: Path, plan: dict, info: dict, voic
                  f"[b]scale=-2:{PICTURE_H},crop='min(iw,{W})':{PICTURE_H}[fg];"
                  f"[bg][fg]overlay=(W-w)/2:{PICTURE_Y},setsar=1[v0]")
     burn = f",subtitles=f={subs}:fontsdir=/System/Library/Fonts/Supplemental" if subs else ""
-    video += f";[v0][1:v]overlay=0:0:shortest=1{burn},format=yuv420p[v]"
+    if card:
+        at = max(0.0, length - card_s)
+        video += (f";[v0][1:v]overlay=0:0:shortest=1{burn}[v1];[{card_in}:v]format=rgba,fade=t=in:st={at:.2f}:d=0.25:alpha=1[cd];"
+                  f"[v1][cd]overlay=0:0:shortest=1:enable='gte(t,{at:.2f})',format=yuv420p[v]")
+    else:
+        video += f";[v0][1:v]overlay=0:0:shortest=1{burn},format=yuv420p[v]"
     game = "[0:a]" if info["audio"] else f"[{3 if voice else 2}:a]"
     if voice:
         audio = (f"{game}aresample=48000,loudnorm=I=-16:TP=-2,volume=0.22:enable='lt(t,{voice_s + .35:.2f})'[g];"
@@ -473,7 +510,7 @@ def make(src: Path, cfg: Optional[dict] = None, log: Callable = print, plan_with
     OUT.mkdir(parents=True, exist_ok=True)
     slug = re.sub(r"[^a-z0-9]+", "-", plan["title"].lower()).strip("-")[:50]
     out = OUT / f"{datetime.now():%Y%m%d-%H%M%S}-{slug}.mp4"
-    layer, voice_file = out.with_suffix(".png"), out.with_suffix(".wav")
+    layer, voice_file, card_file = out.with_suffix(".png"), out.with_suffix(".wav"), out.with_suffix(".card.png")
     import tempfile
     subs_file = Path(tempfile.gettempdir()) / f"jarvis-clip-{int(time.time() * 1000)}.ass"   # a path ffmpeg's filter needn't escape
     try:
@@ -495,13 +532,16 @@ def make(src: Path, cfg: Optional[dict] = None, log: Callable = print, plan_with
                 subs = write_ass(chunks, subs_file, tall=info["h"] > info["w"]) if chunks else None
             except Exception as exc:
                 log(f"clips: no captions this time ({str(exc)[:90]})")
-        done = subprocess.run(edit_command(src, layer, out, plan, info, voice, voice_s, subs, cam), capture_output=True, text=True,
-                              timeout=1800)
+        card_s = float(cfg.get("subscribe_card") or 0)
+        card = subscribe_card(cfg.get("game") or "GTA 6", card_file) if card_s and length >= card_s + 8 else None
+        done = subprocess.run(edit_command(src, layer, out, plan, info, voice, voice_s, subs, cam, card, card_s), capture_output=True,
+                              text=True, timeout=1800)
         if done.returncode or not out.exists():
             raise Skip(f"ffmpeg couldn't cut it ({done.stderr.strip()[-200:]})")
     finally:
         layer.unlink(missing_ok=True)
         voice_file.unlink(missing_ok=True)
+        card_file.unlink(missing_ok=True)
         subs_file.unlink(missing_ok=True)
     log(f"clips: cut \"{plan['title']}\" ({plan['end'] - plan['start']:.0f}s from {src.name}"
         f"{', streamer on top' if cam else ', no webcam found'})")
@@ -672,7 +712,7 @@ class ClipService:
                 from worker import guides
                 tags = [t.lstrip("#") for t in re.findall(r"#\w+", rec["caption"])]
                 link = guides.youtube_upload(dict(rec, title=rec["title"][:95], tags=tags,
-                                                  description=rec["caption"]), guides.settings(), self.log)
+                                                  description=youtube_description(rec["caption"], cfg)), guides.settings(), self.log)
                 rec["youtube"] = link
                 yt = "posted"
                 self.log(f"clips: YouTube Short: {link}")
