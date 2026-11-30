@@ -662,6 +662,40 @@ class MarketplaceTitleTests(_Base):
                                             {"id": 2, "price": 2299, "is_enabled": False}])
         self.assertTrue([b for m, p, b in c.calls[before:] if p.endswith("/publish.json")][0]["variants"])
 
+    def test_ebay_priced_to_its_market_reprices_listed_products_and_leaves_other_shops(self):
+        c = ShippingClients(shops=[{"id": 5, "sales_channel": "ebay"}, {"id": 9, "sales_channel": "etsy"}])
+        s = self.shop(c, ebay_free_shipping=True)
+        s.make_design(only=["tee"])
+        s.list_pending()
+        s2 = self.shop(c, ebay_free_shipping=True, ebay_profit=0.4)
+        self.assertEqual(s2.tune_mark("ebay"), f"t{ws.TITLE_V}+ship+p0.4")
+        self.assertEqual(s2.tune_mark("etsy"), f"t{ws.TITLE_V}")            # Etsy keeps its price and mark
+        svc = ws.ShopService(log=lambda m: None, notify=lambda k, t: None)
+        before = len(c.calls)
+        self.assertEqual(svc.retitle(s2), 1)                                 # only the eBay listing is due
+        body = [b for m, p, b in c.calls[before:] if m == "PUT"][0]
+        want = ws.price_for(1129 + 495, ws.PRODUCTS["tee"]["profit"] * 0.4)
+        self.assertEqual(body["variants"][0], {"id": 1, "price": want, "is_enabled": True})
+        self.assertLess(want, ws.price_for(1129 + 495, ws.PRODUCTS["tee"]["profit"]))
+        rec = ws.load_state(self.dir / "s.json")["designs"][0]
+        self.assertEqual(ws.products_in(rec, "ebay")["tee"]["price"], want)
+        self.assertEqual(svc.retitle(s2), 0)                                 # done once
+
+    def test_new_ebay_listings_only_for_new_designs_on_the_chosen_kinds(self):
+        c = FakeClients(shops=[{"id": 5, "sales_channel": "ebay"}])
+        s = self.shop(c, ebay_new=False)
+        s.make_design(only=["tee", "mug"])
+        s.list_pending()                                                     # made while eBay was off
+        st = ws.load_state(self.dir / "s.json")
+        st["designs"][0]["made"] -= 3600
+        ws.save_state(st, self.dir / "s.json")
+        s2 = self.shop(c, ebay_since=s.clock() - 60, ebay_products=["tee"])
+        s2.make_design(only=["tee", "mug"])
+        s2.list_pending()
+        old, new = ws.load_state(self.dir / "s.json")["designs"]
+        self.assertEqual(ws.products_in(old, "ebay"), {})                   # the old one stays off eBay
+        self.assertEqual(set(ws.products_in(new, "ebay")), {"tee"})         # the new one on its tee only
+
     def test_with_approval_on_etsy_waits_for_the_users_yes_and_the_free_shops_do_not(self):
         c = FakeClients(shops=[{"id": 9, "sales_channel": "etsy"}, {"id": 5, "sales_channel": "ebay"}])
         s = self.shop(c, etsy_approval=True)

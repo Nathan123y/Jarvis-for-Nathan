@@ -318,6 +318,13 @@ DEFAULTS = {"enabled": True, "designs_per_day": 1, "time": "06:00",  # live befo
             # eBay "Free shipping" (2026-11-16): prices carry Printify's US postage. Turn on only together with free
             # shipping in Printify's eBay settings, or buyers pay postage twice
             "ebay_free_shipping": False,
+            # the share of each kind's usual profit an eBay price carries (2026-11-30: sold funny Christmas tees go for
+            # ~$22 shipped on eBay and ours asked $32.99, so 0.4 brings a tee to ~$24 with free shipping). Changing it
+            # reprices the listed eBay products through the retitle pass
+            "ebay_profit": 1.0,
+            # new eBay listings: only designs made from this time on (0 = any) and only these kinds (empty = all), so
+            # eBay's free slots go to the newest designs on the shirts that get looked at, not to old designs oldest-first
+            "ebay_since": 0, "ebay_products": [],
             # the user's OK before a design is listed on Etsy (the one shop that charges per listing); off = automatic
             "etsy_approval": False,
             # listed products on these shops get their marketplace's own title, a few a pass (TikTok re-reviews an
@@ -1401,16 +1408,21 @@ class Shop:
         """eBay with free shipping: the listing says "Free shipping" and the price carries the postage."""
         return channel == "ebay" and bool(self.cfg().get("ebay_free_shipping"))
 
+    def profit_share(self, channel: str) -> float:
+        """The share of a kind's usual profit this marketplace's prices carry (eBay is priced to its market)."""
+        return float(self.cfg().get("ebay_profit", 1.0)) if channel == "ebay" else 1.0
+
     def tune_mark(self, channel: str) -> str:
         """What a listed product's title and price were last made with; a different mark = due for an update."""
-        return f"t{TITLE_V}" + ("+ship" if self.free_shipping(channel) else "")
+        share = self.profit_share(channel)
+        return f"t{TITLE_V}" + ("+ship" if self.free_shipping(channel) else "") + (f"+p{share:g}" if share != 1 else "")
 
     def priced(self, kind: str, product: dict, ids, channel: str = "") -> list:
         ship = self.shipping_cents(kind) if self.free_shipping(channel) else 0
-        return [{"id": v["id"], "price": price_for(int(v.get("cost") or 0) + ship, PRODUCTS[kind]["profit"]),
-                 "is_enabled": True}
+        profit = PRODUCTS[kind]["profit"] * self.profit_share(channel)
+        return [{"id": v["id"], "price": price_for(int(v.get("cost") or 0) + ship, profit), "is_enabled": True}
                 for v in product.get("variants") or [] if v["id"] in ids and v.get("cost")] if ship else \
-            [{"id": v["id"], "price": price_for(int(v.get("cost") or 0), PRODUCTS[kind]["profit"]), "is_enabled": True}
+            [{"id": v["id"], "price": price_for(int(v.get("cost") or 0), profit), "is_enabled": True}
              for v in product.get("variants") or [] if v["id"] in ids]
 
     def tune(self, rec: dict, kind: str, prod: dict, channel: str) -> str:
@@ -1419,7 +1431,7 @@ class Shop:
         path = f"shops/{prod['shop']}/products/{prod['id']}.json"
         title = channel_title(rec, PRODUCTS[kind]["name"], channel)
         body = {"title": title}
-        if self.free_shipping(channel):
+        if self.free_shipping(channel) or self.profit_share(channel) != 1:
             live = self.c.printify("GET", path) or {}
             on = [v["id"] for v in live.get("variants") or [] if v.get("is_enabled")]
             priced = self.priced(kind, live, on, channel)
@@ -1663,6 +1675,9 @@ class Shop:
                     if channel == "ebay" and prod is None:
                         if not cfg.get("ebay_new", True):
                             continue                       # eBay is kept for the jersey line
+                        if (cfg.get("ebay_products") and kind not in cfg["ebay_products"]) \
+                                or rec.get("made", 0) < cfg.get("ebay_since", 0):
+                            continue                       # eBay's free slots go to new designs on its chosen kinds
                         if kind in rec.get("ebay_ended", []):
                             continue                       # taken down to make room: stays off eBay
                         if on_ebay >= cfg.get("ebay_max", 250) and cfg.get("ebay_rotate") and winning(rec) \
