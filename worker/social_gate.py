@@ -10,6 +10,9 @@ Every post to TikTok, Instagram or YouTube goes through here, whichever bot make
   texts the user once with what the page says; it's looked at again only every few hours.
 - browse_a_bit(): a short scroll of the feed before an upload, so a session isn't just "open, upload, leave".
 - jittered(): the day's post times move by up to 20 minutes, so posts don't land at the same minute every day.
+- paused: accounts the user switched off (12-01: TikTok and Instagram, until their appeals are approved). Nothing
+  opens a paused account's Chrome at all: no posts, no stats reads, no warm-up, no keeper reopening the window.
+  `python3 -m worker.social_gate pause|resume <platform>`.
 """
 from __future__ import annotations
 
@@ -38,7 +41,8 @@ DEFAULTS = {"real_chrome": True,
                          "instagram": {"niche": "stories", "per_day": 2, "gap_min": 180},
                          "youtube": {"niche": "gta", "per_day": 16, "gap_min": 20}},
             "recheck_h": 6,                 # a frozen account is looked at again after this long
-            "browse": True}
+            "browse": True,
+            "paused": []}                   # platforms the user switched off: their Chrome is never opened
 NAMES = {"tiktok": "TikTok", "instagram": "Instagram", "youtube": "YouTube"}
 
 
@@ -83,6 +87,17 @@ def _save(st: dict, path: Optional[Path] = None) -> None:
     tmp.replace(path)
 
 
+def paused(platform: str, cfg: Optional[dict] = None) -> bool:
+    """The user switched this account off: nothing may open its Chrome."""
+    return bool(platform) and platform in ((cfg or settings()).get("paused") or [])
+
+
+def set_paused(platform: str, on: bool) -> None:
+    from memory.config_manager import save_plugin_config
+    now = [x for x in (settings().get("paused") or []) if x != platform] + ([platform] if on else [])
+    save_plugin_config(NS, {"paused": now})
+
+
 def fingerprint(video) -> str:
     """Size + the first 4 MB: the same file uploaded twice is caught without reading whole videos."""
     p = Path(video)
@@ -101,6 +116,8 @@ def check(platform: str, niche: Optional[str] = None, video=None, now: Optional[
     now = now or time.time()
     cfg = cfg or settings()
     rules = cfg["accounts"].get(platform) or {}
+    if paused(platform, cfg):
+        raise Blocked(f"{NAMES.get(platform, platform)} is paused (python3 -m worker.social_gate resume {platform})")
     st = _load(path)
     fz = st["frozen"].get(platform)
     if fz and now - fz.get("at", 0) < float(cfg.get("recheck_h") or 6) * 3600:
@@ -367,10 +384,18 @@ def frozen(platform: str) -> bool:
     return bool(platform and _load()["frozen"].get(platform))
 
 
+def _refuse_paused(profile: Path) -> None:
+    plat = platform_of(profile)
+    if paused(plat):
+        raise Blocked(f"{NAMES.get(plat, plat)} is paused, so its Chrome stays closed "
+                      f"(python3 -m worker.social_gate resume {plat})")
+
+
 def real_chrome(p, profile: Path, visible: bool, size=(1280, 900)):
     """Connect to the account's always-open Chrome (starting it if needed). visible = put it on screen for the
     user (a sign-in), and park it again afterwards. A frozen account's window stays on screen so the code can go in."""
     profile = Path(profile)
+    _refuse_paused(profile)
     ensure(profile, size)
     _ensure_window(port_for(profile), HOMES.get(platform_of(profile), "about:blank"))
     browser = p.chromium.connect_over_cdp(f"http://127.0.0.1:{port_for(profile)}", timeout=60000)
@@ -405,9 +430,12 @@ class KeeperService:
                 return
 
     def run_once(self) -> None:
-        if not settings().get("real_chrome", True):
+        cfg = settings()
+        if not cfg.get("real_chrome", True):
             return
         for plat, profile in PROFILES.items():
+            if paused(plat, cfg):
+                continue
             try:
                 if running(profile) != "ours" and ensure(profile, take_over=False):
                     self.log(f"gate: opened the {NAMES[plat]} Chrome")
@@ -420,7 +448,9 @@ class KeeperService:
 def open_profile(p, profile: Path, visible: bool, size=(1280, 900), legacy: Optional[Callable] = None):
     """real_chrome() when it's on (the default), else / if it fails, the old automation launch `legacy`.
     A failed attach gets one more try, and while our Chrome holds the profile its own error is raised: the legacy
-    launch can't open a profile that's in use, and its "already in use" message hid the real cause (11-24 03:35)."""
+    launch can't open a profile that's in use, and its "already in use" message hid the real cause (11-24 03:35).
+    A paused account raises Blocked here, before either launch."""
+    _refuse_paused(profile)
     if settings().get("real_chrome", True) or legacy is None:
         try:
             return real_chrome(p, profile, visible, size)
@@ -472,6 +502,7 @@ def status() -> str:
         today = [t for t in st["posts"].get(plat, []) if datetime.fromtimestamp(t).date() == datetime.now().date()]
         fz = st["frozen"].get(plat)
         lines.append(f"{NAMES.get(plat, plat)}: {rules.get('niche')} only, {len(today)}/{rules.get('per_day')} today"
+                     + (", PAUSED by you (Chrome stays closed)" if paused(plat, cfg) else "")
                      + (f", FROZEN ({fz['why'][:80]})" if fz else ""))
     return "\n".join(lines)
 
@@ -479,4 +510,6 @@ def status() -> str:
 if __name__ == "__main__":
     if len(sys.argv) > 2 and sys.argv[1] == "unfreeze":          # python3 -m worker.social_gate unfreeze instagram
         unfreeze(sys.argv[2])
+    if len(sys.argv) > 2 and sys.argv[1] in ("pause", "resume"):   # python3 -m worker.social_gate pause tiktok
+        set_paused(sys.argv[2], sys.argv[1] == "pause")
     print(status())

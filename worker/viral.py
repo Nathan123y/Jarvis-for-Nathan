@@ -2537,6 +2537,8 @@ class ViralService:
 
     def check_stats(self, now: Optional[float] = None) -> list[str]:
         now = now or time.time()
+        if gate.paused("tiktok"):                     # switched off by the user: don't open its Chrome to read views
+            return []
         st = load_state()
         if now - st.get("stats_at", 0) < self.STATS_EVERY or not st["videos"] or not any(v.get("posted") for v in st["videos"]):
             return []
