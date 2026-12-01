@@ -3,6 +3,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+import unittest.mock
 from unittest.mock import patch
 
 from worker import social_gate as gate
@@ -22,6 +23,24 @@ class GateTests(unittest.TestCase):
 
     def check(self, niche="stories", video=None, now=None):
         gate.check("instagram", niche, video, now=now, cfg=CFG, path=self.state)
+
+    def test_paused_account_is_blocked_and_its_chrome_never_opens(self):
+        cfg = dict(CFG, paused=["instagram"])
+        with self.assertRaises(gate.Blocked):
+            gate.check("instagram", "stories", None, cfg=cfg, path=self.state)
+        with patch.object(gate, "settings", return_value=dict(gate.DEFAULTS, paused=["instagram", "tiktok"])), \
+                patch.object(gate, "ensure") as ensure, patch.object(gate, "launch") as launch, \
+                patch.object(gate, "running", return_value=""), patch.object(gate, "hide"), \
+                patch.object(gate.time, "sleep"):
+            legacy = unittest.mock.Mock()
+            for profile in (gate.PROFILES["instagram"], gate.PROFILES["tiktok"]):
+                with self.assertRaises(gate.Blocked):
+                    gate.open_profile(object(), profile, visible=False, legacy=legacy)
+            gate.KeeperService(log=lambda m: None).run_once()      # reopens YouTube only
+            opened = [c.args[0] for c in ensure.call_args_list]
+            self.assertEqual([Path(x).name for x in opened], ["youtube_profile"])
+            legacy.assert_not_called()
+            launch.assert_not_called()
 
     def test_topic(self):
         with self.assertRaises(gate.Blocked):
