@@ -34,6 +34,9 @@ STATE = ROOT / "memory" / "etsy_shop.json"
 ART = ROOT / "memory" / "etsy_shop"
 NS = "etsy_shop"
 API = "https://api.printify.com/v1/"
+API_V2 = "https://api.printify.com/v2/"   # shipping rates by method (economy / standard) only come from v2
+PRINTIFY_SHIP_EXTRA = 40   # cents Printify bills over its listed US rate (eBay order 2026-11-03: $4.95 rate, $5.35 billed)
+EBAY_ORDER_FEE = 40        # cents eBay takes per order on top of its share
 FLUX = "@cf/black-forest-labs/flux-1-schnell"
 FONT = "/System/Library/Fonts/Supplemental/Arial Black.ttf"
 DESIGN_W = 3000                      # the artwork is set this wide: a shirt's print area is 2767 px
@@ -1027,7 +1030,8 @@ class Clients:
 
     def printify(self, method: str, path: str, body=None):
         import requests
-        r = requests.request(method, API + path, headers={"Authorization": f"Bearer {self.printify_token}",
+        url = path if path.startswith("https://") else API + path
+        r = requests.request(method, url, headers={"Authorization": f"Bearer {self.printify_token}",
                                                           "User-Agent": "Jarvis"}, json=body, timeout=120)
         if r.status_code >= 400:
             raise RuntimeError(f"Printify {method} {path.split('?')[0]} failed ({r.status_code}): {r.text[:200]}")
@@ -1412,26 +1416,70 @@ class Shop:
         """The share of a kind's usual profit this marketplace's prices carry (eBay is priced to its market)."""
         return float(self.cfg().get("ebay_profit", 1.0)) if channel == "ebay" else 1.0
 
+    def ebay_postage(self, kind: str) -> tuple:
+        """(what an eBay buyer pays for postage, {variant id: what Printify bills us to post it}, the dearest of those),
+        in cents. Printify's eBay listings charge the buyer its cheapest US rate (economy where there is one) but it
+        posts by standard and bills a little over that, so the gap is ours to carry. (0, {}, 0) when Printify won't say."""
+        cache = self.__dict__.setdefault("_postage", {})
+        if kind not in cache:
+            p = PRODUCTS[kind]
+            base = f"{API_V2}catalog/blueprints/{p['blueprint']}/print_providers/{p['provider']}/shipping/"
+            rates = {}
+            for method in ("economy", "standard"):
+                try:
+                    got = self.c.printify("GET", f"{base}{method}.json") or {}
+                except RuntimeError:                       # this product has no such method
+                    continue
+                for d in got.get("data") or []:
+                    a = d.get("attributes") or {}
+                    if (a.get("country") or {}).get("code") != "US":
+                        continue
+                    cost = int((((a.get("shippingCost") or {}).get("firstItem") or {}).get("amount")) or 0)
+                    seen = rates.setdefault(method, {})
+                    seen[a.get("variantId")] = max(seen.get(a.get("variantId"), 0), cost)
+            ours = rates.get("standard") or {}
+            if ours:
+                buyer = min((rates.get("economy") or ours).values())
+                cache[kind] = (buyer, {k: v + PRINTIFY_SHIP_EXTRA for k, v in ours.items()},
+                               max(ours.values()) + PRINTIFY_SHIP_EXTRA)
+            else:                                          # v1 only: cheapest rate for the buyer, dearest for us
+                got = self.c.printify("GET", f"catalog/blueprints/{p['blueprint']}/print_providers/{p['provider']}/shipping.json") or {}
+                us = [int((x.get("first_item") or {}).get("cost") or 0) for x in got.get("profiles") or []
+                      if "US" in (x.get("countries") or [])]
+                cache[kind] = (min(us), {}, max(us) + PRINTIFY_SHIP_EXTRA) if us else (0, {}, 0)
+        return cache[kind]
+
     def tune_mark(self, channel: str) -> str:
         """What a listed product's title and price were last made with; a different mark = due for an update."""
         share = self.profit_share(channel)
-        return f"t{TITLE_V}" + ("+ship" if self.free_shipping(channel) else "") + (f"+p{share:g}" if share != 1 else "")
+        post = "+ship" if self.free_shipping(channel) else "+post" if channel == "ebay" else ""
+        return f"t{TITLE_V}" + post + (f"+p{share:g}" if share != 1 else "")
 
     def priced(self, kind: str, product: dict, ids, channel: str = "") -> list:
-        ship = self.shipping_cents(kind) if self.free_shipping(channel) else 0
+        """Each variant's price: Printify's cost plus the kind's profit (this marketplace's share of it) after ~15% fees.
+        On eBay the price also carries the postage: all of it with free shipping, otherwise the gap between what the buyer
+        pays (less eBay's cut of it) and what Printify bills us, plus eBay's per-order fee, so every size still profits."""
         profit = PRODUCTS[kind]["profit"] * self.profit_share(channel)
-        return [{"id": v["id"], "price": price_for(int(v.get("cost") or 0) + ship, profit), "is_enabled": True}
-                for v in product.get("variants") or [] if v["id"] in ids and v.get("cost")] if ship else \
-            [{"id": v["id"], "price": price_for(int(v.get("cost") or 0), profit), "is_enabled": True}
-             for v in product.get("variants") or [] if v["id"] in ids]
+        extra = None
+        if self.free_shipping(channel):
+            ship = self.shipping_cents(kind)
+            extra = lambda v: ship
+        elif channel == "ebay":
+            buyer, ours, dear = self.ebay_postage(kind)
+            if dear:
+                extra = lambda v: ours.get(v["id"], dear) + EBAY_ORDER_FEE - int(buyer * 0.85)
+        variants = [v for v in product.get("variants") or [] if v["id"] in ids and (v.get("cost") or not extra)]
+        extra = extra or (lambda v: 0)
+        return [{"id": v["id"], "price": price_for(int(v.get("cost") or 0) + extra(v), profit), "is_enabled": True}
+                for v in variants]
 
     def tune(self, rec: dict, kind: str, prod: dict, channel: str) -> str:
-        """Give one listed product the title written for its marketplace (and, on eBay with free shipping, prices that
-        carry the postage), then push just those to the live listing. Returns the new title."""
+        """Give one listed product the title written for its marketplace (and, on eBay, prices that carry the postage
+        and its share of the profit), then push just those to the live listing. Returns the new title."""
         path = f"shops/{prod['shop']}/products/{prod['id']}.json"
         title = channel_title(rec, PRODUCTS[kind]["name"], channel)
         body = {"title": title}
-        if self.free_shipping(channel) or self.profit_share(channel) != 1:
+        if channel == "ebay":                                # eBay prices carry the postage and eBay's share
             live = self.c.printify("GET", path) or {}
             on = [v["id"] for v in live.get("variants") or [] if v.get("is_enabled")]
             priced = self.priced(kind, live, on, channel)

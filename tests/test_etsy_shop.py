@@ -555,6 +555,25 @@ class ShippingClients(FakeClients):
         return super().printify(method, path, body)
 
 
+
+class PostageClients(ShippingClients):
+    """Printify's v2 rates: buyers on eBay pay the $3.99 economy rate, it posts by standard ($4.95, $7.99 for variant 2)."""
+
+    def printify(self, method, path, body=None):
+        if path.startswith(ws.API_V2) and path.endswith(("/economy.json", "/standard.json")):
+            self.calls.append((method, path, body))
+            std = path.endswith("/standard.json")
+            rates = {1: 495, 2: 799} if std else {1: 399, 2: 399}
+            return {"data": [{"attributes": {"country": {"code": "US"}, "variantId": vid,
+                                             "shippingCost": {"firstItem": {"amount": cost}}}} for vid, cost in rates.items()]
+                    + [{"attributes": {"country": {"code": "CA"}, "variantId": 1,
+                                       "shippingCost": {"firstItem": {"amount": 2000}}}}]}
+        if method == "GET" and "/products/" in path:
+            self.calls.append((method, path, body))
+            return {"variants": [{"id": 1, "cost": 1129, "price": 2299, "is_enabled": True},
+                                 {"id": 2, "cost": 1129, "price": 2299, "is_enabled": True}]}
+        return super().printify(method, path, body)
+
 class MarketplaceTitleTests(_Base):
     REC = {"title": "Wienercore Christmas, Funny Dachshund Christmas", "slogan": "WIENERCORE CHRISTMAS", "style": "pet",
            "tags": ["dachshund christmas", "wiener dog christmas", "dachshund mom gift", "ugly xmas sweater",
@@ -680,6 +699,33 @@ class MarketplaceTitleTests(_Base):
         rec = ws.load_state(self.dir / "s.json")["designs"][0]
         self.assertEqual(ws.products_in(rec, "ebay")["tee"]["price"], want)
         self.assertEqual(svc.retitle(s2), 0)                                 # done once
+
+    def test_ebay_prices_carry_the_postage_gap_and_fees_so_every_size_profits(self):
+        c = PostageClients(shops=[{"id": 5, "sales_channel": "ebay"}, {"id": 9, "sales_channel": "etsy"}])
+        s = self.shop(c, ebay_profit=0.4)
+        self.assertEqual(s.tune_mark("ebay"), f"t{ws.TITLE_V}+post+p0.4")
+        self.assertEqual(s.tune_mark("etsy"), f"t{ws.TITLE_V}")
+        self.assertEqual(s.ebay_postage("tee"), (399, {1: 495 + 40, 2: 799 + 40}, 799 + 40))   # US only, v2 rates
+        profit = ws.PRODUCTS["tee"]["profit"] * 0.4
+        priced = s.priced("tee", {"variants": [{"id": 1, "cost": 1129}, {"id": 2, "cost": 1129}, {"id": 3}]}, [1, 2, 3], "ebay")
+        want = {1: ws.price_for(1129 + 535 + 40 - int(399 * 0.85), profit), 2: ws.price_for(1129 + 839 + 40 - int(399 * 0.85), profit)}
+        self.assertEqual({v["id"]: v["price"] for v in priced}, want)                  # no cost, no price
+        for vid, ours in ((1, 535), (2, 839)):                                          # after eBay's ~15% of the lot,
+            net = (want[vid] + 399) * 0.85 - 40 - 1129 - ours                           # its order fee and our postage
+            self.assertGreaterEqual(net, profit * 100)
+        self.assertEqual(s.priced("tee", {"variants": [{"id": 1, "cost": 1129}]}, [1], "etsy"),
+                         [{"id": 1, "price": ws.price_for(1129, ws.PRODUCTS["tee"]["profit"]), "is_enabled": True}])
+        svc = ws.ShopService(log=lambda m: None, notify=lambda k, t: None)
+        s.make_design(only=["tee"])
+        s.list_pending()
+        rec = ws.load_state(self.dir / "s.json")["designs"][0]
+        self.assertEqual(ws.products_in(rec, "ebay")["tee"]["tuned"], f"t{ws.TITLE_V}+post+p0.4")
+        s2 = self.shop(c, ebay_profit=0.6)                                              # a new share reprices it
+        before = len(c.calls)
+        self.assertEqual(svc.retitle(s2), 1)
+        body = [b for m, p, b in c.calls[before:] if m == "PUT"][0]
+        self.assertEqual(body["variants"][0]["price"],
+                         ws.price_for(1129 + 535 + 40 - int(399 * 0.85), ws.PRODUCTS["tee"]["profit"] * 0.6))
 
     def test_new_ebay_listings_only_for_new_designs_on_the_chosen_kinds(self):
         c = FakeClients(shops=[{"id": 5, "sales_channel": "ebay"}])
