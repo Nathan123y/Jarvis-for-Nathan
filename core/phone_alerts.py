@@ -47,6 +47,7 @@ KINDS = {
     "morning": "the morning text",
     "weekly": "the Sunday recap",
     "system": "Jarvis problems",
+    "checks": "work a crew reported that the checker couldn't find (a listing that never went live, a private Short)",
 }
 ALWAYS = ("memecoin",)       # the 24/7 memecoin bot: every trade and profit step is texted, at the Mac or not, day or night
 SCHEDULED = ("morning", "trading_daily", "canvas_tonight", "bots_review", "weekly")   # summaries you asked for: sent at the Mac too

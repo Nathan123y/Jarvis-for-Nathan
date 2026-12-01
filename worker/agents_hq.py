@@ -66,6 +66,10 @@ CREWS = [
     ]),
     ("Phone and alerts", "jarvis.alerts", [
         ("Texter", "sends you the important news and sale alerts", r"."),
+        ("Text commands", "answers what you text Jarvis from your phone", r".", "jarvis.texts"),
+    ]),
+    ("Checker", "jarvis.checker", [
+        ("Reviewer", "checks what every crew says it did against the real sites before it counts as done", r"."),
     ]),
     ("Worker", "jarvis.worker", [
         ("Supervisor", "keeps all of the above running", r"."),
@@ -293,10 +297,15 @@ def _battery() -> Optional[dict]:
     return {"pct": int(m.group(1)), "plugged": "AC Power" in out} if m else None
 
 
-def attention(crews: list, trade: dict, coin: dict, batt: Optional[dict], now: Optional[datetime] = None) -> list:
+def attention(crews: list, trade: dict, coin: dict, batt: Optional[dict], now: Optional[datetime] = None,
+              checks: Optional[dict] = None) -> list:
     """Short plain sentences for the 'Needs a look' box, most important first."""
     now_ny = datetime.now(NY)
     out = []
+    if checks and checks.get("failed"):
+        groups = ", ".join(f"{n} {what}" for what, n in checks["failed_groups"][:3])
+        out.append(f"The checker found {checks['failed']} things a crew reported that aren't really there ({groups}). "
+                   f"See Checked work below.")
     market_day = now_ny.weekday() < 5 and (9, 30) <= (now_ny.hour, now_ny.minute) < (16, 0)   # New York market hours
     if trade.get("ok") and not trade.get("engine_up") and market_day:
         out.append("The trading bots aren't answering. Start them with: python3 ~/optionsbots/scripts/bots.py start")
@@ -324,6 +333,16 @@ def crew_line(crew: dict) -> dict:
             "age_s": latest["age_s"] if latest else None, "problem": any(a["problem"] and a["light"] != "grey" for a in crew["agents"])}
 
 
+def checks_summary() -> Optional[dict]:
+    """What the checker (worker/checker.py) verified and what didn't hold up. None before its first pass."""
+    try:
+        from worker import checker
+        s = checker.Checker().summary()
+    except Exception:
+        return None
+    return s if s.get("last_pass") else None
+
+
 def snapshot() -> dict:
     now = datetime.now()
     crews = agents_status(read_log(), now)
@@ -332,9 +351,11 @@ def snapshot() -> dict:
         c["numbers"] = counts.get(c["crew"], [])
         c.update(crew_line(c))
     trade, coin, batt = trading(), memecoin(), _battery()
+    checks = checks_summary()
     agents = [a for c in crews for a in c["agents"]]
     return {"at": now.strftime("%-I:%M %p"), "trading": trade, "memecoin": coin, "memecoin_feed": memecoin_feed(),
-            "shop": shop_money(now), "battery": batt, "crews": crews, "attention": attention(crews, trade, coin, batt),
+            "shop": shop_money(now), "battery": batt, "crews": crews, "checks": checks,
+            "attention": attention(crews, trade, coin, batt, checks=checks),
             "summary": {"agents": len(agents), "active_now": sum(a["light"] == "green" for a in agents),
                         "active_today": sum(a["light"] in ("green", "blue") for a in agents),
                         "problems": sum(a["problem"] for a in agents)}}
@@ -380,6 +401,7 @@ td{padding:10px 0;border-bottom:1px solid var(--line);vertical-align:top}tr:last
 .dot{width:10px;height:10px;border-radius:50%;margin-top:6px;flex:none;background:var(--grey)}.dot.green{background:var(--up)}.dot.blue{background:var(--blue)}.dot.prob{box-shadow:0 0 0 3px var(--warn)}
 .cname{font-weight:600}.clast{color:var(--mute);font-size:13px;overflow-wrap:anywhere}.when{color:var(--mute);font-size:12px;margin-left:6px;font-weight:400}
 .cmore{padding:0 0 12px 22px;font-size:13px;overflow-wrap:anywhere}.cmore .a{padding:5px 0}.cmore .nums{color:var(--mute);margin-bottom:6px}.cmore .nums b{color:var(--ink)}.cmore .bad{color:var(--down)}.cmore .s{color:var(--mute)}
+.ck{display:flex;gap:10px;padding:9px 0;border-top:1px solid var(--line);font-size:14px}.ck:first-child{border-top:0}.ck .m{flex:none;width:18px;text-align:center;font-weight:700}.ck .m.bad{color:var(--down)}.ck .m.good{color:var(--up)}.ck .d{color:var(--mute);font-size:13px}
 [hidden]{display:none!important}
 </style></head><body><main>
 <div class="top"><div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap"><h1 id="title">Portfolio</h1><span class="pill" id="mkt"><i></i><b>…</b></span></div>
@@ -401,6 +423,7 @@ td{padding:10px 0;border-bottom:1px solid var(--line);vertical-align:top}tr:last
 
 <section id="ops" hidden>
  <div class="card"><h2>Needs a look</h2><div id="attn"></div></div>
+ <div class="card" id="checkcard" hidden><div class="chead"><h2>Checked work <span class="sub" id="checksub" style="font-weight:400"></span></h2><div class="tabs" id="checktabs"></div></div><div class="stats" id="checkstats" style="margin-bottom:6px;grid-template-columns:repeat(3,1fr)"></div><div id="checklist"></div></div>
  <div class="card"><h2>Shop</h2><div id="shop"></div></div>
  <div class="card"><h2>Crews <span class="sub" id="crewsum" style="font-weight:400"></span></h2><div id="crews"></div></div>
 </section>
@@ -511,7 +534,17 @@ function renderOps(d){
   (k.numbers.length?`<div class="nums">${k.numbers.map(x=>`<b>${esc(x[1])}</b> ${esc(x[0])}`).join(' · ')}</div>`:'')+
   k.agents.map(a=>`<div class="a"><span class="dot ${a.light}" style="display:inline-block;margin:0 6px 0 0"></span><b>${esc(a.name)}</b><span class="when">${ago(a.age_s)}</span><div class="${a.problem?'bad':'s'}">${esc(a.last)}</div></div>`).join('')+
   (k.feed?k.feed.map(m=>`<div class="a"><b>${esc(m.from)} → ${esc(m.to)}</b><div>${esc(m.text)}</div></div>`).join('')||'<div>Nothing yet.</div>':'')+`</div></details>`).join('')}
-async function loadOps(){try{renderOps(await (await fetch('/api/agents')).json())}catch(e){}}
+let CHECKTAB='failed';
+function renderChecks(c){const card=$id('checkcard');if(!c){card.hidden=true;return}card.hidden=false;
+ $id('checksub').textContent=`· every claim checked against the real site · last pass ${ago(c.last_pass?Date.now()/1000-c.last_pass:null)}`;
+ $id('checkstats').innerHTML=[['Verified',c.verified,`${c.verified_today} in the last day`],["Didn't hold up",c.failed,c.failed?'see below':'nothing'],['Waiting',c.waiting,'marketplace review / processing']]
+  .map(s=>`<div class="stat"><div class="k">${s[0]}</div><div class="v">${s[1]}</div><div class="s">${s[2]}</div></div>`).join('');
+ $id('checktabs').innerHTML=[['failed','Needs attention'],['verified','Recently verified']].map(t=>`<button class="tab${CHECKTAB===t[0]?' on':''}" data-c="${t[0]}">${t[1]}</button>`).join('');
+ const rows=CHECKTAB==='failed'?c.failures:c.recent_verified;const bad=CHECKTAB==='failed';
+ $id('checklist').innerHTML=rows.length?rows.map(r=>`<div class="ck"><span class="m ${bad?'bad':'good'}">${bad?'✕':'✓'}</span><div><div><b>${esc(r.crew)}</b>: ${r.link?`<a href="${esc(r.link)}" target="_blank" rel="noopener">${esc(r.what)}</a>`:esc(r.what)}</div><div class="d">${bad?esc(r.detail)+' · ':''}claimed ${ago(r.at?Date.now()/1000-r.at:null)}</div></div></div>`).join('')
+  :`<div class="empty">${bad?'Everything the crews reported checks out.':'Nothing verified yet.'}</div>`}
+$id('checktabs').onclick=e=>{const b=e.target.closest('[data-c]');if(b){CHECKTAB=b.dataset.c;loadOps()}};
+async function loadOps(){try{const d=await (await fetch('/api/agents')).json();renderOps(d);renderChecks(d.checks)}catch(e){}}
 
 if(location.hash==='#ops')show('ops');
 loadPF();loadChart();loadOps();
