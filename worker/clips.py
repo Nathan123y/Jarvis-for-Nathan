@@ -349,7 +349,8 @@ def find_facecam(src: Path, start: float, end: float, info: dict) -> Optional[tu
     """Where to cut the streamer's webcam from (x, y, w, h in the clip's pixels), or None when there's no webcam.
     Looked for in a child process (worker/facecam.py): OpenCV and the captions' PyAV both carry macOS's camera
     classes, and the long-running worker shouldn't load the two together."""
-    done = subprocess.run([sys.executable, "-m", "worker.facecam", str(src), f"{start:.2f}", f"{end:.2f}", str(info["w"]),
+    from worker import low_priority
+    done = subprocess.run(low_priority.prefix() + [sys.executable, "-m", "worker.facecam", str(src), f"{start:.2f}", f"{end:.2f}", str(info["w"]),
                            str(info["h"]), wv.ffmpeg(), str(W / CAM_H)], capture_output=True, text=True, timeout=300,
                           cwd=str(Path(__file__).resolve().parents[1]))
     if done.returncode:
