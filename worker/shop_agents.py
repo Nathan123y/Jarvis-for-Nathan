@@ -69,10 +69,17 @@ def load(path: Path = NOTEBOOK) -> dict:
         nb = json.loads(path.read_text())
     except (OSError, ValueError):
         nb = {}
-    for k in ("lessons", "winners", "feed", "double_down", "avoid", "problems", "focus"):
+    for k in ("lessons", "winners", "feed", "double_down", "avoid", "problems", "focus", "market"):
         nb.setdefault(k, [])
     nb.setdefault("picks", {})
     return nb
+
+
+def market_notes(nb: dict, today: Optional[str] = None) -> list:
+    """What sells for other shops, from ad-spy teardowns (.claude/skills/ad-spy), until each note's date. The Analyst
+    can't overwrite these: they come from competitors' results, not ours."""
+    today = today or datetime.now().date().isoformat()
+    return [m["text"] for m in nb.get("market") or [] if m.get("text") and (m.get("until") or "9999") >= today]
 
 
 def save(nb: dict, path: Path = NOTEBOOK) -> None:
@@ -97,6 +104,10 @@ def lessons_text(nb: dict) -> str:
         out.append("Make more of: " + "; ".join(nb["double_down"]))
     if nb["avoid"]:
         out.append("Stop making: " + "; ".join(nb["avoid"]))
+    market = market_notes(nb)
+    if market:
+        out.append("What sells for competitors (copy the pattern, never their art, wording or brand):")
+        out += [f"- {x}" for x in market]
     return "\n".join(out)
 
 

@@ -69,6 +69,18 @@ class NotebookTests(unittest.TestCase):
         self.assertFalse(sa.review(nb, st, lambda p: None))                    # no answer: the old notes stay
         self.assertEqual(nb["lessons"], ["Anxiety jokes sell", "Avoid brand names"])
 
+    def test_ad_spy_market_notes_reach_the_designer_until_their_date_and_survive_the_analyst(self):
+        nb = sa.load(Path("/nonexistent/nb.json"))
+        self.assertEqual(nb["market"], [])
+        nb["market"] = [{"text": "Top sellers lead the title with the gift recipient", "until": "2999-01-01"},
+                        {"text": "old teardown", "until": "2000-01-01"}]
+        text = sa.lessons_text(nb)
+        self.assertIn("Top sellers lead the title with the gift recipient", text)
+        self.assertNotIn("old teardown", text)
+        self.assertIn("never their art", text)
+        sa.review(nb, {"designs": []}, lambda p: {"lessons": ["new"], "double_down": [], "avoid": []}, clock=lambda: 10)
+        self.assertEqual(len(nb["market"]), 2)                                  # the nightly rewrite leaves them alone
+
 
 class CycleTests(_Base):
     def test_a_sale_turns_into_spin_offs_that_the_designer_makes_from_the_winner(self):
