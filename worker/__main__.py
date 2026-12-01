@@ -122,6 +122,17 @@ def cmd_run(args) -> int:
     # One always-open Chrome per posting account (TikTok, Instagram, YouTube), parked off screen (worker/social_gate.py).
     from worker.social_gate import KeeperService
     KeeperService(logging.getLogger("jarvis.worker").info).start()
+    # The checker: what each crew says it did (listed, posted, applied) is checked against the real site before it
+    # counts as done; what doesn't hold up is texted and shown on Home (worker/checker.py).
+    from worker.checker import CheckerService
+    checker = CheckerService(logging.getLogger("jarvis.checker").info, notify=lambda kind, text: alerts.alerts.notify(kind, text),
+                             announce=lambda kind, text: alerts.alerts.scheduled(kind, text))
+    checker.start()
+    # Text Jarvis from your phone: texts to your own number are commands, answered in the same thread
+    # (worker/text_commands.py).
+    from worker.text_commands import TextCommandService
+    texts = TextCommandService(logging.getLogger("jarvis.texts").info)
+    texts.start()
     # Agents HQ: a page showing what every crew above is doing, at http://localhost:8460 (worker/agents_hq.py).
     from worker import agents_hq
     agents_hq.start(logging.getLogger("jarvis.worker").info)
@@ -137,6 +148,8 @@ def cmd_run(args) -> int:
     try:
         w.run_forever()
     finally:
+        texts.stop()
+        checker.stop()
         brain_sleep.stop()
         trading_feed.stop()
         guides.stop()

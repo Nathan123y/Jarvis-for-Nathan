@@ -131,3 +131,8 @@ data/collab_studio/
 !collab_studio/.env.example
 config/youtube_api_client.json
 config/youtube_api_token.json
+# The checker's verdicts (worker/checker.py) and your texts to Jarvis with its replies (worker/text_commands.py)
+memory/checker.json
+memory/checker.tmp
+memory/text_commands.json
+memory/text_commands.tmp
