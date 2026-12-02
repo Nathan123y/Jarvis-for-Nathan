@@ -317,8 +317,7 @@ def launch(profile: Path, size=(1280, 900), home: str = "about:blank") -> None:
     profile = Path(profile)
     profile.mkdir(parents=True, exist_ok=True)
     port = port_for(profile)
-    from worker import low_priority                 # 12-01: uploads at full priority lagged the Mac
-    subprocess.Popen(low_priority.prefix() + [CHROME, f"--user-data-dir={profile}", f"--remote-debugging-port={port}", "--no-first-run",
+    subprocess.Popen([CHROME, f"--user-data-dir={profile}", f"--remote-debugging-port={port}", "--no-first-run",
                       "--no-default-browser-check", f"--window-size={size[0]},{size[1] + 120}",
                       "--window-position=-2400,0",
                       # keep working while hidden (Cmd+H) or covered: macOS otherwise pauses a hidden Chrome's pages

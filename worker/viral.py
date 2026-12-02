@@ -121,10 +121,8 @@ def save_state(st: dict, path: Path = STATE) -> None:
 
 
 def ffmpeg() -> str:
-    """The bundled ffmpeg, run at low priority so renders don't lag the Mac (worker/low_priority.py)."""
     import imageio_ffmpeg
-    from worker import low_priority
-    return low_priority.wrap(imageio_ffmpeg.get_ffmpeg_exe())
+    return imageio_ffmpeg.get_ffmpeg_exe()
 
 
 # ── 1. the script ────────────────────────────────────────────────────────────
