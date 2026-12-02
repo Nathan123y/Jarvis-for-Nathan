@@ -358,6 +358,30 @@ def _ensure_window(port: int, home: str) -> None:
         pass
 
 
+def drop_stuck_tabs(port: int) -> int:
+    """Close tabs that never loaded anything (no URL at all, not even about:blank). Playwright's attach waits on such a
+    tab forever: on 12-01 a freshly started YouTube Chrome had one and two uploads timed out connecting, then
+    connected in 4 s once it was closed. A tab the user opened always has a URL, so theirs are never touched.
+    Only called after a failed attach, when the Chrome is unusable anyway."""
+    base = f"http://127.0.0.1:{port}"
+    try:
+        tabs = json.loads(urllib.request.urlopen(f"{base}/json/list", timeout=5).read())
+    except Exception:
+        return 0
+    stuck = [t for t in tabs if t.get("type") == "page" and not t.get("url")]
+    if not stuck:
+        return 0
+    try:
+        if len(stuck) == sum(1 for t in tabs if t.get("type") == "page"):     # keep the window: a fresh tab first
+            urllib.request.urlopen(urllib.request.Request(f"{base}/json/new?about:blank", method="PUT"), timeout=10).read()
+        for t in stuck:
+            urllib.request.urlopen(f"{base}/json/close/{t['id']}", timeout=10).read()
+    except Exception:
+        return 0
+    time.sleep(2)
+    return len(stuck)
+
+
 def hide(profile: Path) -> None:
     """Hide the account's Chrome (like Cmd+H) so it stays out of the way; it keeps working hidden."""
     r = subprocess.run(["pgrep", "-f", "--", f"--user-data-dir={profile} .*--remote-debugging-port={port_for(profile)}"],
@@ -454,7 +478,10 @@ def open_profile(p, profile: Path, visible: bool, size=(1280, 900), legacy: Opti
     if settings().get("real_chrome", True) or legacy is None:
         try:
             return real_chrome(p, profile, visible, size)
+        except Blocked:
+            raise
         except Exception:
+            drop_stuck_tabs(port_for(profile))      # a tab that never loaded hangs the attach (12-01 17:12, 17:20)
             time.sleep(5)
         try:
             return real_chrome(p, profile, visible, size)

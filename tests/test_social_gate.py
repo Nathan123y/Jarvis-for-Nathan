@@ -42,6 +42,26 @@ class GateTests(unittest.TestCase):
             legacy.assert_not_called()
             launch.assert_not_called()
 
+    def test_stuck_tab_is_closed_but_real_tabs_are_kept(self):
+        tabs = [{"type": "page", "url": "", "id": "stuck"}, {"type": "page", "url": "https://studio.youtube.com/", "id": "mine"},
+                {"type": "other", "url": "", "id": "panel"}]
+        calls = []
+
+        class Resp:
+            def __init__(self, body=b"ok"): self.body = body
+            def read(self): return self.body
+
+        def fake_open(req, timeout=0):
+            url = req if isinstance(req, str) else req.full_url
+            calls.append(url)
+            return Resp(gate.json.dumps(tabs).encode()) if url.endswith("/json/list") else Resp()
+
+        with patch.object(gate.urllib.request, "urlopen", side_effect=fake_open), patch.object(gate.time, "sleep"):
+            self.assertEqual(gate.drop_stuck_tabs(9303), 1)
+        self.assertIn("http://127.0.0.1:9303/json/close/stuck", calls)
+        self.assertFalse(any(c.endswith("/mine") or c.endswith("/panel") for c in calls))
+        self.assertFalse(any("/json/new" in c for c in calls))                     # a real tab is left, no new one
+
     def test_topic(self):
         with self.assertRaises(gate.Blocked):
             self.check("gta")
