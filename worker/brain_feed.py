@@ -8,6 +8,9 @@ this only reads them, read-only, once a minute:
 
 What has been passed on is kept in config/worker/brain_feed.json. The first run
 starts at the end of each record instead of replaying the past.
+
+After each close it also writes the trade journal: a page a day on what each
+trade did and why, and the lessons across days (worker/trade_journal.py).
 """
 from __future__ import annotations
 
@@ -15,6 +18,7 @@ import json
 import os
 import sqlite3
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -68,6 +72,7 @@ class TradingFeed:
         self.log = log
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._journal_next = 0.0
 
     def _state(self) -> dict:
         try:
@@ -124,10 +129,21 @@ class TradingFeed:
                 self.log("Trading", meme_line(t), when=_when(t.get("ts")))
         state["meme_offset"] += end + 1
 
+    def _journal(self, state: dict) -> None:
+        now = time.time()
+        if now < self._journal_next:
+            return
+        self._journal_next = now + 900                # a failure waits 15 min, not a minute
+        brain = vault_brain.brain_dir()
+        if brain is not None:
+            from worker import trade_journal
+            trade_journal.catch_up(self.bots / "data" / "native" / "paper.db", brain, state, log=self.log)
+        self._journal_next = 0.0
+
     def poll(self) -> None:
         state = self._state()
         before = dict(state)
-        for step in (self._fills, self._meme):
+        for step in (self._fills, self._meme, self._journal):
             try:
                 step(state)
             except Exception as e:

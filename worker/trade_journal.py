@@ -1,0 +1,607 @@
+"""The trading bots' journal in the Obsidian brain: every paper trade with why it won or lost, and what the
+winning and losing days have in common.
+
+worker/brain_feed.py calls catch_up() once a minute. It does work only after each close (16:15 New York time,
+when every bot is flat), and its first run fills in every day since the Nov 16 setup. It reads
+~/optionsbots/data/native/paper.db read-only and writes:
+
+    Jarvis Brain/Trading Journal/Trades YYYY-MM-DD.md   one page per trading day: the market, each trade and why
+    Jarvis Brain/Trading Journal/Trading Lessons.md     patterns across every day since SINCE, with counts
+
+plus one line in the day's log. It never changes a bot. The setup is frozen until the January review, and a
+pattern becomes a rule only after it holds on two years of bars (the bar learn.py uses each night). These pages
+are the evidence for that review.
+"""
+from __future__ import annotations
+
+import bisect
+import json
+import sqlite3
+from collections import defaultdict
+from datetime import date, datetime, time, timedelta, timezone
+from pathlib import Path
+from statistics import mean
+from zoneinfo import ZoneInfo
+
+ET = ZoneInfo("America/New_York")
+SINCE = date(2026, 11, 16)          # the setup the bots are frozen on
+READY = time(16, 15)                # every bot is flat by 15:45
+FOLDER = "Trading Journal"
+LESSONS = "Trading Lessons"
+MARKET = ("SPY", "QQQ", "IWM")      # "the market" = where most of these three were going
+FLAT = 0.002                        # under 0.2% from the open = a flat morning
+NO_GAP = 0.001
+MIN_N = 10                          # a group needs this many trades before it is called a pattern
+EDGE = 0.10                         # ...and must differ from the rest by 10 points a trade
+END = {"drive": time(12, 50), "orb-day": time(15, 45), "orb-scalp": time(15, 45)}
+_TS = "%Y-%m-%dT%H:%M:%S"
+
+KIND_NAME = {"drive": "Open drive (in at 9:45, out by 12:50)", "orb-day": "Opening range, day",
+             "orb-scalp": "Opening range, scalp", "other": "Other"}
+EXIT_NAME = {"TIME_EXIT": "time exit", "UNDERLYING_TARGET": "price target", "PROTECT_GAIN": "gain lock",
+             "STOP_LOSS": "30% premium stop", "UNDERLYING_STOP": "price stop", None: "closed by hand"}
+WHY = {  # one trade, several trades
+    "rode": ("rode the move to the time exit", "rode the move to the time exit"),
+    "target": ("hit its price target", "hit their price targets"),
+    "locked": ("locked in a gain when the move slowed", "locked in gains when the move slowed"),
+    "won": ("closed for a gain", "closed for gains"),
+    "shaken": ("was stopped out, then the price came back its way (holding would have won)",
+               "were stopped out, then the price came back their way (holding would have won)"),
+    "wrong_way": ("went the wrong way and the price kept going against it",
+                  "went the wrong way and the price kept going against them"),
+    "stalled": ("stalled, so the time exit sold it for less", "stalled, so the time exit sold them for less"),
+    "by_hand": ("was closed outside its rules (by hand or a liquidation)",
+                "were closed outside their rules (by hand or a liquidation)"),
+    "lost": ("closed for a loss", "closed for losses"),
+}
+
+
+def why(key: str, n: int = 1) -> str:
+    return WHY[key][0 if n == 1 else 1]
+DAY_NAME = {"trend": "a trend day (the market kept going the way it opened)",
+            "reversal": "a reversal day (the market turned against its opening move)",
+            "faded": "a fading day (the opening move shrank but held)",
+            "flat": "a flat, choppy morning", None: "unknown (the engine missed the morning)"}
+
+
+# ── reading the bots' database ───────────────────────────────────────────────
+
+def _utc(ts) -> datetime:
+    return datetime.fromisoformat(str(ts).replace("Z", "+00:00")).astimezone(timezone.utc)
+
+
+def _bounds(day: date) -> tuple[str, str]:
+    a = datetime.combine(day, time(0), ET).astimezone(timezone.utc)
+    b = datetime.combine(day + timedelta(days=1), time(0), ET).astimezone(timezone.utc)
+    return a.strftime(_TS), b.strftime(_TS)
+
+
+def kind_of(bot: str) -> str:
+    bot = bot or ""
+    if bot.endswith("-drive"):
+        return "drive"
+    if "orb" in bot:
+        return "orb-scalp" if "scalp" in bot else "orb-day"
+    return "other"
+
+
+class Tape:
+    """One symbol's price through a day, from the drive bots' minute-by-minute evaluations."""
+
+    def __init__(self, points, session_open=None, prev_close=None):
+        pts = sorted(points)
+        self.times = [t for t, _ in pts]
+        self.prices = [p for _, p in pts]
+        self.open = session_open or (self.prices[0] if self.prices else None)
+        self.prev = prev_close
+
+    def at(self, when: datetime):
+        i = bisect.bisect_right(self.times, when)
+        return self.prices[i - 1] if i else None
+
+    def move(self, when: datetime):
+        px = self.at(when)
+        return px / self.open - 1 if px and self.open else None
+
+    @property
+    def gap(self):
+        return self.open / self.prev - 1 if self.open and self.prev else None
+
+
+def _at(day: date, t: time) -> datetime:
+    return datetime.combine(day, t, ET)
+
+
+def load_day(con: sqlite3.Connection, day: date) -> dict:
+    a, b = _bounds(day)
+
+    def events(kind):
+        return [(_utc(r[0]), r[1], json.loads(r[2] or "{}")) for r in con.execute(
+            "SELECT recorded_at, bot_id, payload_json FROM events WHERE type = ? AND recorded_at >= ? "
+            "AND recorded_at < ? ORDER BY seq", (kind, a, b))]
+
+    fills = [dict(zip(("bot", "side", "contract_id", "contract", "qty", "price", "fee", "ts"), r)) for r in con.execute(
+        "SELECT bot_id, side, contract_id, contract_json, quantity, price, fee, ts FROM fills "
+        "WHERE ts >= ? AND ts < ? ORDER BY seq", (a, b))]
+    points, opens = defaultdict(list), {}
+    for ts, sym, close, so in con.execute(
+            "SELECT recorded_at, json_extract(payload_json, '$.symbol'), json_extract(payload_json, '$.close'), "
+            "json_extract(payload_json, '$.session_open') FROM events WHERE type = 'STRATEGY_EVALUATION' "
+            "AND bot_id LIKE '%-drive' AND recorded_at >= ? AND recorded_at < ?", (a, b)):
+        if sym and close is not None:
+            points[sym].append((_utc(ts).astimezone(ET), float(close)))
+        if sym and so is not None:
+            opens[sym] = float(so)
+    tapes = {}
+    for sym, pts in points.items():
+        prev = con.execute(
+            "SELECT recorded_at, json_extract(payload_json, '$.close') FROM events WHERE type = 'STRATEGY_EVALUATION' "
+            "AND bot_id = ? AND recorded_at < ? AND recorded_at >= ? ORDER BY seq DESC LIMIT 1",
+            (f"{sym.lower()}-drive", a, _bounds(day - timedelta(days=4))[0])).fetchone()
+        tapes[sym] = Tape(pts, opens.get(sym), float(prev[1]) if prev and prev[1] is not None else None)
+    snap = con.execute("SELECT payload_json FROM events WHERE type = 'ACCOUNT_SNAPSHOT' AND recorded_at >= ? "
+                       "AND recorded_at < ? ORDER BY seq DESC LIMIT 1", (a, b)).fetchone()
+    equity = None
+    if snap:
+        try:
+            equity = float(json.loads(snap[0]).get("equity"))
+        except (TypeError, ValueError):
+            pass
+    halted = bool(events("RISK_HALT_SET"))
+    trades, still_open = pair(fills)
+    signals, exits = events("SIGNAL"), events("EXIT_SIGNAL")
+    for t in trades:
+        explain(t, day, tapes, signals, exits)
+    return {"day": day, "trades": trades, "open": still_open, "tapes": tapes, "equity": equity, "halted": halted,
+            "kind": day_kind(tapes.get("SPY"), day)}
+
+
+def pair(fills: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Buys and sells → whole round trips (a position opened and taken back to zero), oldest first."""
+    held: dict[tuple, dict] = {}
+    done = []
+    for f in fills:
+        key = (f["bot"], f["contract_id"])
+        q, p, fee = int(f["qty"]), float(f["price"]), float(f.get("fee") or 0)
+        if str(f["side"]).startswith("BUY"):
+            try:
+                c = json.loads(f.get("contract") or "{}")
+            except ValueError:
+                c = {}
+            t = held.setdefault(key, {"bot": f["bot"], "kind": kind_of(f["bot"]), "contract": key[1],
+                                      "sym": c.get("underlying") or key[1][:3], "right": c.get("right") or "",
+                                      "strike": c.get("strike"), "qty": 0, "cost": 0.0, "sold": 0, "got": 0.0,
+                                      "fees": 0.0, "t_in": _utc(f["ts"]), "t_out": None})
+            t["qty"] += q
+            t["cost"] += q * p
+            t["fees"] += fee
+            continue
+        t = held.get(key)
+        if t is None:
+            continue
+        t["sold"] += q
+        t["got"] += q * p
+        t["fees"] += fee
+        t["t_out"] = _utc(f["ts"])
+        if t["sold"] >= t["qty"]:
+            done.append(held.pop(key))
+    for t in done:
+        t["entry"] = t["cost"] / t["qty"]
+        t["exit"] = t["got"] / t["sold"]
+        t["pnl"] = round((t["got"] - t["cost"]) * 100 - t["fees"], 2)
+        t["pct"] = (t["exit"] / t["entry"] - 1) if t["entry"] else 0.0
+        t["dir"] = 1 if t["right"] == "C" else -1
+    return done, list(held.values())
+
+
+def _market(tapes: dict, when: datetime):
+    """+1 / -1 when at least two of SPY, QQQ and IWM were on that side of their open, else 0."""
+    signs = [1 if m > 0 else -1 for m in (tapes[s].move(when) if s in tapes else None for s in MARKET) if m]
+    up, down = signs.count(1), signs.count(-1)
+    return 1 if up >= 2 else -1 if down >= 2 else 0
+
+
+def explain(t: dict, day: date, tapes: dict, signals: list, exits: list) -> None:
+    sig = [s for s in signals if s[1] == t["bot"] and s[0] <= t["t_in"]]
+    t["signal"] = sig[-1][2].get("reason") if sig else None
+    ex = [e for e in exits if e[1] == t["bot"] and e[2].get("contract_id") == t["contract"]
+          and e[0] <= t["t_out"] + timedelta(seconds=90)]
+    t["exit_reason"] = ex[-1][2].get("reason") if ex else None
+    tape = tapes.get(t["sym"])
+    t_in, t_out = t["t_in"].astimezone(ET), t["t_out"].astimezone(ET)
+    t["open_move"] = tape.move(t_in) if tape else None
+    t["gap"] = tape.gap if tape else None
+    mk = _market(tapes, t_in)
+    t["with_market"] = None if not mk else mk == t["dir"]
+    px_in, px_out = (tape.at(t_in), tape.at(t_out)) if tape else (None, None)
+    px_end = tape.at(_at(day, END.get(t["kind"], time(15, 45)))) if tape else None
+    t["held_move"] = t["dir"] * (px_out / px_in - 1) if px_in and px_out else None
+    t["after_move"] = t["dir"] * (px_end / px_in - 1) if px_in and px_end and px_end is not px_out else None
+    t["why"] = judge(t)
+
+
+def judge(t: dict) -> str:
+    r = t.get("exit_reason")
+    if t["pnl"] > 0:
+        return {"TIME_EXIT": "rode", "UNDERLYING_TARGET": "target", "PROTECT_GAIN": "locked"}.get(r, "won")
+    if r in ("STOP_LOSS", "UNDERLYING_STOP"):
+        return "shaken" if (t.get("after_move") or 0) > 0 else "wrong_way"
+    if r == "TIME_EXIT":
+        return "stalled"
+    return "by_hand" if r is None else "lost"
+
+
+def day_kind(spy: Tape | None, day: date):
+    if spy is None:
+        return None
+    early, late = spy.move(_at(day, time(9, 45))), spy.move(_at(day, time(12, 50)))
+    if early is None or late is None:
+        return None
+    if abs(late) < FLAT:
+        return "flat"
+    if early * late < 0:
+        return "reversal"
+    return "trend" if abs(late) >= abs(early) else "faded"
+
+
+# ── writing it down ──────────────────────────────────────────────────────────
+
+def money(x: float) -> str:
+    return f"{'+' if x >= 0 else '−'}${abs(x):,.0f}"
+
+
+def pct(x, digits: int = 0) -> str:
+    if x is None:
+        return "?"
+    return f"{'+' if x >= 0 else '−'}{abs(x) * 100:.{digits}f}%"
+
+
+def _clock(dt: datetime) -> str:
+    return dt.astimezone(ET).strftime("%-I:%M")
+
+
+def page_name(day: date) -> str:
+    return f"Trades {day.isoformat()}"
+
+
+def _direction(x) -> str:
+    return "up" if x and x > 0 else "down" if x and x < 0 else "flat"
+
+
+def market_text(d: dict) -> str:
+    day, tapes = d["day"], d["tapes"]
+    parts = []
+    for sym in dict.fromkeys(list(MARKET) + [t["sym"] for t in d["trades"]]):
+        tape = tapes.get(sym)
+        if not tape:
+            continue
+        e, l, c = (tape.move(_at(day, x)) for x in (time(9, 45), time(12, 50), time(16, 0)))
+        turned = " (turned)" if e and l and e * l < 0 else ""
+        parts.append(f"{sym} {pct(e, 2)} at 9:45 → {pct(l, 2)} by 12:50 → {pct(c, 2)} at the close{turned}")
+    spy = tapes.get("SPY")
+    gap = (f" SPY opened {abs(spy.gap) * 100:.2f}% {'above' if spy.gap >= 0 else 'below'} the day before's close."
+           if spy and spy.gap is not None else "")
+    return f"{DAY_NAME[d['kind']].capitalize()}.{gap}\n" + "".join(f"- {p}\n" for p in parts)
+
+
+def _way(x: float) -> str:
+    return f"{abs(x) * 100:.2f}% its way" if x >= 0 else f"{abs(x) * 100:.2f}% against it"
+
+
+def _because(signal) -> str:
+    s = str(signal or "")
+    if not s:
+        return ""
+    if s.startswith("ORB"):
+        return " on a break out of the opening range"
+    return f" because it was {s}"
+
+
+def trade_line(t: dict) -> str:
+    side = "call" if t["right"] == "C" else "put"
+    mk = {True: "with the market", False: "against the market", None: "market mixed"}[t["with_market"]]
+    held = f" While held, {t['sym']} moved {_way(t['held_move'])}." if t["held_move"] is not None else ""
+    after = ""
+    if t["why"] in ("shaken", "wrong_way", "stalled") and t["after_move"] is not None:
+        after = f" By {END[t['kind']].strftime('%-I:%M') if t['kind'] in END else 'the end'} it was {_way(t['after_move'])}."
+    return (f"**{t['bot']}** {money(t['pnl'])} ({pct(t['pct'])}): bought {t['qty']} {t['sym']} {t['strike']} {side}"
+            f"{'s' if t['qty'] != 1 else ''} at ${t['entry']:.2f} at {_clock(t['t_in'])}"
+            f"{_because(t['signal'])} ({mk}). "
+            f"Sold at ${t['exit']:.2f} at {_clock(t['t_out'])} ({EXIT_NAME.get(t['exit_reason'], t['exit_reason'])})."
+            f"{held}{after} It {why(t['why'])}.")
+
+
+def summary(d: dict) -> str:
+    """One sentence: what won, what lost, and the kind of day."""
+    def group(ts):
+        by = defaultdict(list)
+        for t in ts:
+            by[t["why"]].append(t)
+        out = []
+        for key, g in by.items():
+            names = [f"{t['sym']} {t['kind'].replace('orb-', 'ORB ')} {'call' if t['right'] == 'C' else 'put'}"
+                     + (" (against the market)" if t["with_market"] is False else "") for t in g]
+            names = ", ".join(names[:-1]) + " and " + names[-1] if len(names) > 1 else names[0]
+            out.append(f"{names} {why(key, len(g)).split(' (h')[0]} ({money(sum(t['pnl'] for t in g))})")
+        return "; ".join(out)
+    won = [t for t in d["trades"] if t["pnl"] > 0]
+    lost = [t for t in d["trades"] if t["pnl"] <= 0]
+    kind = (d["kind"] or "unknown").replace("trend", "trend day").replace("reversal", "reversal day") \
+        .replace("faded", "fading day").replace("flat", "flat morning")
+    spy = d["tapes"].get("SPY")
+    if spy and d["kind"] in ("trend", "faded"):
+        kind += f" {_direction(spy.move(_at(d['day'], time(12, 50))))}"
+    bits = [f"{kind}"]
+    if won:
+        bits.append("won: " + group(won))
+    if lost:
+        bits.append("lost: " + group(lost))
+    return ". ".join(b[0].upper() + b[1:] for b in bits) + "."
+
+
+def day_page(d: dict, prev: str | None = None, nxt: str | None = None) -> str:
+    day, trades = d["day"], d["trades"]
+    total = sum(t["pnl"] for t in trades)
+    w = sum(t["pnl"] > 0 for t in trades)
+    nav = " · ".join(x for x in (f"before: [[{prev}]]" if prev else "", f"after: [[{nxt}]]" if nxt else "") if x)
+    lines = [
+        "---", "tags: [trading-journal]", f"day: {day.isoformat()}", f"pnl: {round(total)}",
+        f"day_type: {d['kind'] or 'unknown'}", "---",
+        f"# {day.strftime('%a %b')} {day.day}: {money(total)} ({w} won, {len(trades) - w} lost)",
+        f"[[Trading]] · [[{LESSONS}]] · the day's log: [[{day.isoformat()}]]" + (f" · {nav}" if nav else ""),
+        "",
+        f"Account after the close: ${d['equity']:,.0f}." if d.get("equity") else None,
+        "The $600 daily loss stop tripped, so no new trades were opened after it." if d.get("halted") else None,
+        "Times are New York time. Paper money.",
+        "", "## In one line", summary(d),
+        "", "## The market", market_text(d),
+        "## Each trade",
+    ]
+    lines += [f"- {trade_line(t)}" for t in sorted(trades, key=lambda t: t["t_in"])]
+    if d["open"]:
+        lines.append(f"- Still open at the end of the day: {', '.join(t['bot'] for t in d['open'])}.")
+    for title, pick in (("What went right", lambda t: t["pnl"] > 0), ("Mistakes", lambda t: t["pnl"] <= 0)):
+        g = [t for t in trades if pick(t)]
+        if g:
+            lines += ["", f"## {title}"]
+            lines += [f"- {t['bot']}: {why(t['why'])}"
+                      + (", against the market" if t["with_market"] is False else "") + f" ({money(t['pnl'])})."
+                      for t in g]
+    return "\n".join(x for x in lines if x is not None) + "\n"
+
+
+# ── lessons across days ──────────────────────────────────────────────────────
+
+def _stats(ts: list[dict]) -> tuple[int, int, float, float]:
+    return len(ts), sum(t["pnl"] > 0 for t in ts), mean(t["pct"] for t in ts) if ts else 0.0, sum(t["pnl"] for t in ts)
+
+
+def _move_bucket(t):
+    m = abs(t["open_move"]) if t.get("open_move") is not None else None
+    if m is None or t["kind"] != "drive":
+        return None
+    return "opening move under 0.2%" if m < 0.002 else "opening move 0.2–0.4%" if m < 0.004 else "opening move over 0.4%"
+
+
+def _gap_bucket(t):
+    g = t.get("gap")
+    if g is None:
+        return None
+    if abs(g) < NO_GAP:
+        return "no gap"
+    return "with the gap" if (g > 0) == (t["dir"] > 0) else "against the gap"
+
+
+GROUPS = (  # title, bucket of a trade, known at entry (so it could become a rule)
+    ("Bot type", lambda t: KIND_NAME[t["kind"]], True),
+    ("Symbol", lambda t: t["sym"], True),
+    ("With or against the market at entry (SPY, QQQ, IWM)",
+     lambda t: {True: "with the market", False: "against the market", None: "market mixed"}[t["with_market"]], True),
+    ("Size of the opening move (drive bots)", _move_bucket, True),
+    ("Overnight gap", _gap_bucket, True),
+    ("Call or put", lambda t: "calls" if t["dir"] > 0 else "puts", True),
+    ("How it closed", lambda t: EXIT_NAME.get(t["exit_reason"], t["exit_reason"]), False),
+)
+PHRASE = {  # a group, as the trades a rule would skip or favour
+    "against the market": "trades that go against where SPY, QQQ and IWM are heading",
+    "with the market": "trades that go the same way as SPY, QQQ and IWM",
+    "market mixed": "trades when SPY, QQQ and IWM disagree",
+    "opening move under 0.2%": "drive trades when the opening move is under 0.2%",
+    "opening move 0.2–0.4%": "drive trades when the opening move is 0.2–0.4%",
+    "opening move over 0.4%": "drive trades when the opening move is over 0.4%",
+    "against the gap": "trades that go against the overnight gap",
+    "with the gap": "trades that go with the overnight gap",
+    "no gap": "trades on days with no overnight gap",
+}
+
+
+def _table(groups: dict) -> list[str]:
+    out = ["| | trades | won | avg a trade | total |", "|---|---|---|---|---|"]
+    for name, ts in sorted(groups.items(), key=lambda kv: -sum(t["pnl"] for t in kv[1])):
+        n, w, a, tot = _stats(ts)
+        out.append(f"| {name} | {n} | {w} ({w / n:.0%}) | {pct(a)} | {money(tot)} |")
+    return out
+
+
+def lessons_page(days: list[dict]) -> str:
+    days = [d for d in days if d["trades"]]
+    trades = [t for d in days for t in d["trades"]]
+    if not trades:
+        return f"# {LESSONS}\nNo trades yet since {SINCE:%b %-d}.\n"
+    n, w, avg, total = _stats(trades)
+    by_day = sorted(days, key=lambda d: d["day"], reverse=True)
+    good = [d for d in days if sum(t["pnl"] for t in d["trades"]) > 0]
+    bad = [d for d in days if sum(t["pnl"] for t in d["trades"]) <= 0]
+
+    def kinds(ds):
+        c = defaultdict(int)
+        for d in ds:
+            c[d["kind"] or "unknown"] += 1
+        return ", ".join(f"{v} {k}" for k, v in sorted(c.items(), key=lambda kv: -kv[1]))
+
+    lines = [
+        "---", "tags: [trading-journal, trading-lessons]", "---", f"# {LESSONS}",
+        f"[[Trading]] · every day: the **Trades** pages in this folder. Rebuilt after each close from every paper "
+        f"trade since {SINCE:%b %-d} (the setup the bots are frozen on). Percent figures are per trade, so the "
+        "bigger bet sizes of Nov 23–27 don't skew them.",
+        "",
+        f"**So far:** {len(days)} trading days, {n} trades, {w} won ({w / n:.0%}), average {pct(avg)} a trade, "
+        f"{money(total)} in all. {len(good)} winning days, {len(bad)} losing days.",
+        "",
+        "## What winning days had in common",
+        f"- Winning days were: {kinds(good) or 'none yet'}.",
+        f"- Losing days were: {kinds(bad) or 'none yet'}.",
+    ]
+    for label, ds in (("winning", good), ("losing", bad)):
+        ts = [t for d in ds for t in d["trades"]]
+        if ts:
+            share = sum(t["with_market"] is True for t in ts) / len(ts)
+            lines.append(f"- On {label} days, {share:.0%} of trades went with the market at entry.")
+    lines += ["- The kind of day is only known afterwards, so it explains results but can't be a rule by itself; "
+              "the groups marked *known at entry* below can.", ""]
+
+    lines += ["## Mistakes that keep coming back"]
+    losers = [t for t in trades if t["pnl"] <= 0]
+    by_why = defaultdict(list)
+    for d in days:
+        for t in d["trades"]:
+            if t["pnl"] <= 0:
+                by_why[t["why"]].append((d["day"], t))
+    for key, g in sorted(by_why.items(), key=lambda kv: sum(t["pnl"] for _, t in kv[1])):
+        recent = ", ".join(f"[[{page_name(dy)}|{dy:%b %-d}]]" for dy in sorted({dy for dy, _ in g})[-4:])
+        lines.append(f"- {len(g)} trade{'s' if len(g) != 1 else ''} {why(key, len(g))}: "
+                     f"{money(sum(t['pnl'] for _, t in g))} (latest: {recent}).")
+    against = [t for t in losers if t["with_market"] is False]
+    if losers:
+        lines.append(f"- {len(against)} of {len(losers)} losing trades went against the market at entry.")
+    lines.append("")
+
+    lines += ["## Worth testing in January"]
+    cands = []
+    for title, bucket, at_entry in GROUPS:
+        if not at_entry:
+            continue
+        g = defaultdict(list)
+        for t in trades:
+            b = bucket(t)
+            if b:
+                g[b].append(t)
+        for name, ts in g.items():
+            rest = [t for t in trades if t not in ts]
+            if len(ts) < MIN_N or len(rest) < MIN_N:
+                continue
+            gap = mean(t["pct"] for t in ts) - mean(t["pct"] for t in rest)
+            if abs(gap) >= EDGE:
+                k, kw, ka, kt = _stats(ts)
+                rule = f"{'favour' if gap > 0 else 'skip'} {PHRASE.get(name, name + ' trades')}"
+                cands.append((abs(gap), f"- **{rule}**: {name}, {k} trades, won {kw / k:.0%}, {pct(ka)} a trade "
+                                        f"vs {pct(mean(t['pct'] for t in rest))} for the rest ({money(kt)})."))
+    shaken = by_why.get("shaken") or []
+    if len(shaken) >= 5:
+        cands.append((0, f"- **test a wider stop, or a stop on the stock price instead of the option price**: "
+                         f"{len(shaken)} trades were stopped out and then the price came back their way "
+                         f"({money(sum(t['pnl'] for _, t in shaken))}). A wider stop also makes the losers bigger, "
+                         "so only two years of bars can settle it."))
+    lines += [c for _, c in sorted(cands, reverse=True)] or [
+        f"- Nothing yet: no group known at entry has {MIN_N}+ trades and differs from the rest by "
+        f"{EDGE:.0%} a trade. Keep collecting."]
+    lines += ["- The bots' rules don't change from this page. In January each idea here is tested on two years of "
+              "bars, and only the ones that hold there become rules. Small counts swing a lot: about 30 trades a "
+              "group is where a pattern starts to mean something.", ""]
+
+    lines += ["## The numbers"]
+    for title, bucket, at_entry in GROUPS:
+        g = defaultdict(list)
+        for t in trades:
+            b = bucket(t)
+            if b:
+                g[b].append(t)
+        if g:
+            lines += ["", f"**{title}**" + (" *(known at entry)*" if at_entry else "")] + _table(g)
+    g = defaultdict(list)
+    for d in days:
+        for t in d["trades"]:
+            g[(d["kind"] or "unknown")].append(t)
+    lines += ["", "**Kind of day (SPY by 12:50)** *(known only afterwards)*"] + _table(g)
+
+    lines += ["", "## Every day"]
+    for d in by_day:
+        tot = sum(t["pnl"] for t in d["trades"])
+        lines.append(f"- [[{page_name(d['day'])}|{d['day']:%a %b %-d}]] {money(tot)}: {summary(d)}")
+    return "\n".join(lines) + "\n"
+
+
+# ── the job ──────────────────────────────────────────────────────────────────
+
+def _write(folder: Path, name: str, text: str) -> bool:
+    folder.mkdir(parents=True, exist_ok=True)
+    p = folder / f"{name}.md"
+    try:
+        if p.read_text(encoding="utf-8") == text:
+            return False
+    except OSError:
+        pass
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(p)
+    return True
+
+
+def _connect(db: Path) -> sqlite3.Connection:
+    return sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+
+
+def all_days(con, last: date) -> list[dict]:
+    out, d = [], SINCE
+    while d <= last:
+        if d.weekday() < 5:
+            out.append(load_day(con, d))
+        d += timedelta(days=1)
+    return [x for x in out if x["trades"] or x["open"]]
+
+
+def catch_up(db: Path, brain: Path, state: dict, now: datetime | None = None, log=None) -> list[date]:
+    """Write the pages for every finished trading day not written yet, then the lessons. Returns the days written."""
+    now = (now or datetime.now(timezone.utc)).astimezone(ET)
+    last = now.date() if now.time() >= READY else now.date() - timedelta(days=1)
+    first_run = "journal_day" not in state
+    done = date.fromisoformat(state["journal_day"]) if not first_run else SINCE - timedelta(days=1)
+    if done >= last or not db.exists():
+        return []
+    con = _connect(db)
+    try:
+        days = all_days(con, last)
+    finally:
+        con.close()
+    folder = brain / FOLDER
+    names = [page_name(d["day"]) for d in days]
+    wrote = []
+    for i, d in enumerate(days):
+        if d["day"] <= done and i < len(days) - 1 and days[i + 1]["day"] <= done:
+            continue                                  # finished, and its "after" link is already right
+        _write(folder, names[i], day_page(d, names[i - 1] if i else None, names[i + 1] if i + 1 < len(days) else None))
+        if d["day"] > done:
+            wrote.append(d)
+    _write(folder, LESSONS, lessons_page(days))
+    state["journal_day"] = last.isoformat()
+    if log:
+        for d in wrote[-1:] if first_run else wrote:
+            tot = sum(t["pnl"] for t in d["trades"])
+            log("Trading", f"trade journal, {d['day']:%a %b %-d}: {money(tot)}. {summary(d)}",
+                links=(page_name(d["day"]), LESSONS),
+                when=datetime.combine(d["day"], READY, ET).astimezone().replace(tzinfo=None))
+    return [d["day"] for d in wrote]
+
+
+if __name__ == "__main__":                          # python3 -m worker.trade_journal [YYYY-MM-DD]: print, write nothing
+    import sys
+    from worker.brain_feed import _bots_dir
+    db = _bots_dir() / "data" / "native" / "paper.db"
+    con = _connect(db)
+    try:
+        if len(sys.argv) > 1 and sys.argv[1] != "lessons":
+            print(day_page(load_day(con, date.fromisoformat(sys.argv[1]))))
+        else:
+            print(lessons_page(all_days(con, datetime.now(ET).date())))
+    finally:
+        con.close()

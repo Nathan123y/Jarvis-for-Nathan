@@ -373,6 +373,11 @@ def refresh(brain: Path, *, full: bool = False, with_logs: bool = True, with_vau
             if m is not None:
                 stats["memory"] += index_note(p, "memory", "Claude Memory")
                 _mark(con, p, m)
+        for p in sorted((brain / "Trading Journal").glob("*.md")):      # worker/trade_journal.py
+            m = _file_changed(con, p)
+            if m is not None:
+                stats["note"] += index_note(p, "note", "Trading")
+                _mark(con, p, m)
         if with_vault_notes:
             vault = brain.parent
             for p in vault.rglob("*.md"):
