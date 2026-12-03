@@ -7,8 +7,11 @@ when every bot is flat), and its first run fills in every day since the Nov 16 s
 
     Jarvis Brain/Trading Journal/Trades YYYY-MM-DD.md   one page per trading day: the market, each trade and why
     Jarvis Brain/Trading Journal/Trading Lessons.md     patterns across every day since SINCE, with counts
+    Jarvis Brain/Trading Journal/Winning Playbook.md    the habits the winning trades share, and whether they repeat
+    ~/optionsbots/data/learn/playbook.json             each bot's "How I win" notes, shown in its dashboard office
 
-plus one line in the day's log. It never changes a bot. The setup is frozen until the January review, and a
+plus one line in the day's log. A habit is learned only from the days before the one it is checked on, so the habit
+check on each day page is a fair test of whether it keeps working. It never changes a bot. The setup is frozen until the January review, and a
 pattern becomes a rule only after it holds on two years of bars (the bar learn.py uses each night). These pages
 are the evidence for that review.
 """
@@ -367,6 +370,7 @@ def day_page(d: dict, prev: str | None = None, nxt: str | None = None) -> str:
             lines += [f"- {t['bot']}: {why(t['why'])}"
                       + (", against the market" if t["with_market"] is False else "") + f" ({money(t['pnl'])})."
                       for t in g]
+    lines += habit_section(d)
     return "\n".join(x for x in lines if x is not None) + "\n"
 
 
@@ -441,7 +445,7 @@ def lessons_page(days: list[dict]) -> str:
 
     lines = [
         "---", "tags: [trading-journal, trading-lessons]", "---", f"# {LESSONS}",
-        f"[[Trading]] · every day: the **Trades** pages in this folder. Rebuilt after each close from every paper "
+        f"[[Trading]] · [[{PLAYBOOK}]] · every day: the **Trades** pages in this folder. Rebuilt after each close from every paper "
         f"trade since {SINCE:%b %-d} (the setup the bots are frozen on). Percent figures are per trade, so the "
         "bigger bet sizes of Nov 23–27 don't skew them.",
         "",
@@ -531,6 +535,278 @@ def lessons_page(days: list[dict]) -> str:
     return "\n".join(lines) + "\n"
 
 
+# ── the winning playbook: habits learned from the wins, checked on later days ────
+
+PLAYBOOK = "Winning Playbook"
+HABIT_MIN = 5          # winning and losing trades on record before a habit can be named
+HABIT_SHARE = 0.75     # at least 3 in 4 winning trades had it...
+HABIT_LIFT = 0.15      # ...and 15 points more often than the losing trades
+KEEP_SHARE, KEEP_LIFT = 2 / 3, 0.05   # a habit already learned is kept until the wins stop sharing it this much
+HABIT_GROUPS = {       # situations a bot could wait for or skip at entry (its symbol or bot type can't be a habit)
+    "market": lambda t: {True: "with the market", False: "against the market"}.get(t["with_market"]),
+    "move": _move_bucket,
+    "gap": _gap_bucket,
+}
+HABIT_TEXT = {
+    "with the market": "go the same way as the market (most of SPY, QQQ and IWM)",
+    "against the market": "go against the market (most of SPY, QQQ and IWM)",
+    "opening move under 0.2%": "take drive trades when the opening move is under 0.2%",
+    "opening move 0.2–0.4%": "take drive trades when the opening move is 0.2–0.4%",
+    "opening move over 0.4%": "take drive trades when the opening move is over 0.4%",
+    "with the gap": "go the same way as the overnight gap",
+    "against the gap": "go against the overnight gap",
+    "no gap": "trade on days with no overnight gap",
+}
+WAS = {"with the market": "went with the market", "against the market": "went against the market",
+       "with the gap": "went with the overnight gap", "against the gap": "went against the overnight gap",
+       "no gap": "there was no overnight gap"}
+KEEP_NOTES = 20        # newest notes per bot in playbook.json
+
+
+def habits_from(trades: list[dict], known: tuple = ()) -> list[dict]:
+    """The situations known at entry that the winning trades shared, much more often than the losing ones. A habit in
+    `known` (learned before) is kept on a looser bar, so one bad day doesn't make the bots forget it."""
+    wins = [t for t in trades if t["pnl"] > 0]
+    losses = [t for t in trades if t["pnl"] <= 0]
+    out = []
+    for group, bucket in HABIT_GROUPS.items():
+        w = [b for b in map(bucket, wins) if b]
+        l = [b for b in map(bucket, losses) if b]
+        if len(w) < HABIT_MIN or len(l) < HABIT_MIN:
+            continue
+        for value in sorted(set(w)):
+            k, j = w.count(value), l.count(value)
+            share, lift = (KEEP_SHARE, KEEP_LIFT) if value in known else (HABIT_SHARE, HABIT_LIFT)
+            if k >= HABIT_MIN and k / len(w) >= share and k / len(w) - j / len(l) >= lift:
+                out.append({"group": group, "value": value, "text": HABIT_TEXT.get(value, value),
+                            "wins_with": k, "wins": len(w), "losses_with": j, "losses": len(l)})
+    return out
+
+
+def learn(days: list[dict]) -> list[dict]:
+    """Give each day the habits learned from the days before it (never from itself or later) and mark each of its
+    trades: habit = followed / broke / None (no habit applied), broke = what it did instead."""
+    seen: list[dict] = []
+    known: tuple = ()
+    for d in sorted(days, key=lambda d: d["day"]):
+        d["habits"] = habits_from(seen, known)
+        known = tuple(h["value"] for h in d["habits"])
+        for t in d["trades"]:
+            t["day"] = d["day"]
+            kept, broke = [], []
+            for h in d["habits"]:
+                b = HABIT_GROUPS[h["group"]](t)
+                if b:
+                    (kept if b == h["value"] else broke).append(b)
+            t["habit"] = "broke" if broke else "followed" if kept else None
+            t["broke"] = broke
+        seen += d["trades"]
+    return days
+
+
+def habits_now(days: list[dict]) -> list[dict]:
+    """The habits after the last day: what the bots take into the next morning."""
+    days = sorted(days, key=lambda d: d["day"])
+    known = tuple(h["value"] for h in (days[-1].get("habits") or [])) if days else ()
+    return habits_from([t for d in days for t in d["trades"]], known)
+
+
+def _was(bucket: str) -> str:
+    if bucket.startswith("opening move "):
+        return "the opening move was " + bucket[len("opening move "):]
+    return WAS.get(bucket, bucket)
+
+
+def _tally(name: str, ts: list[dict]) -> str:
+    n, w, _, tot = _stats(ts)
+    return f"{name}: {n} trade{'s' if n != 1 else ''}, {w} won, {money(tot)}."
+
+
+def _checked(ts: list[dict]) -> dict:
+    return {k: [t for t in ts if t.get("habit") == k] for k in ("followed", "broke")}
+
+
+def habit_section(d: dict) -> list[str]:
+    habits = d.get("habits")
+    if habits is None:
+        return []
+    lines = ["", "## Habit check"]
+    if not habits:
+        return lines + [f"No winning habit learned yet by that morning: the [[{PLAYBOOK}]] needs {HABIT_MIN}+ winning "
+                        "and losing trades on record first."]
+    lines.append(f"Habits learned from the days before ([[{PLAYBOOK}]]): " + "; ".join(h["text"] for h in habits) + ".")
+    for t in sorted(d["trades"], key=lambda t: t["t_in"]):
+        if t.get("habit") == "followed":
+            lines.append(f"- ✓ {t['bot']} followed it ({money(t['pnl'])}).")
+        elif t.get("habit") == "broke":
+            lines.append(f"- ✗ {t['bot']} broke it: {', '.join(map(_was, t['broke']))} ({money(t['pnl'])}).")
+        else:
+            lines.append(f"- {t['bot']}: no habit applied to it ({money(t['pnl'])}).")
+    c = _checked(d["trades"])
+    tally = " ".join(_tally(name, c[k]) for k, name in (("followed", "Followed"), ("broke", "Broke")) if c[k])
+    return lines + ([tally] if tally else [])
+
+
+def worked(t: dict, own: bool = False) -> str:
+    """One winning trade as a sentence: what it bought, why, and how it paid."""
+    side = "calls" if t["right"] == "C" else "puts"
+    mk = {True: " (with the market)", False: " (against the market)", None: ""}[t.get("with_market")]
+    who = "" if own else f"{t['bot']} "
+    return (f"{who}bought {t['sym']} {side} at {_clock(t['t_in'])}{_because(t['signal'])}{mk}, then {why(t['why'])}: "
+            f"{money(t['pnl'])} ({pct(t['pct'])})")
+
+
+def bot_summary(ts: list[dict], habits: list[dict]) -> str:
+    n, w, _, tot = _stats(ts)
+    wins = [t for t in ts if t["pnl"] > 0]
+    out = [f"{w} of {n} trade{'s' if n != 1 else ''} won since {SINCE:%b %-d} ({money(tot)})."]
+    if wins:
+        for h in habits:
+            k = sum(HABIT_GROUPS[h["group"]](t) == h["value"] for t in wins)
+            out.append(f"My win {_was(h['value'])}." if len(wins) == 1 and k else
+                       f"My win didn't: it {_was(HABIT_GROUPS[h['group']](wins[0]) or 'market mixed')}." if len(wins) == 1
+                       else f"{k} of my {len(wins)} wins {_was(h['value'])}.")
+        paid = defaultdict(int)
+        for t in wins:
+            paid[EXIT_NAME.get(t["exit_reason"], t["exit_reason"])] += 1
+        out.append((f"It paid by its {next(iter(paid))}" if len(wins) == 1 else "Wins paid by " + ", ".join(
+            f"{v} {k}{'s' if v != 1 else ''}" for k, v in sorted(paid.items(), key=lambda kv: -kv[1])))
+                   + "; no stop ever touched a win.")
+    c = _checked(ts)
+    if c["followed"] or c["broke"]:
+        bits = [f"{label} {len(c[k])} time{'s' if len(c[k]) != 1 else ''} ({sum(t['pnl'] > 0 for t in c[k])} won)"
+                for k, label in (("followed", "followed it"), ("broke", "broke it")) if c[k]]
+        out.append("Habit check: " + ", ".join(bits) + ".")
+    return " ".join(out)
+
+
+def playbook_page(days: list[dict]) -> str:
+    days = sorted((d for d in days if d["trades"]), key=lambda d: d["day"])
+    trades = [t for d in days for t in d["trades"]]
+    head = ["---", "tags: [trading-journal, winning-playbook]", "---", f"# {PLAYBOOK}",
+            f"[[Trading]] · [[{LESSONS}]] · every day: the **Trades** pages. Rebuilt after each close from every paper "
+            f"trade since {SINCE:%b %-d}.", "",
+            "What the bots have learned about how they win, and whether they keep doing it. Each bot also keeps these "
+            "notes in its office on the dashboard (localhost:8444), under *How I win*.", ""]
+    if not trades:
+        return "\n".join(head + ["No trades yet."]) + "\n"
+    habits = habits_now(days)
+    wins = [t for t in trades if t["pnl"] > 0]
+    lines = head + ["## The habits that win"]
+    for h in habits:
+        lines.append(f"- **{h['text'][0].upper() + h['text'][1:]}**: {h['wins_with']} of {h['wins']} winning trades "
+                     f"did ({h['wins_with'] / h['wins']:.0%}), against {h['losses_with']} of {h['losses']} losing "
+                     f"trades ({h['losses_with'] / h['losses']:.0%}).")
+    if not habits:
+        lines.append("- None right now: no situation known at entry stands out among the wins.")
+    for value in dict.fromkeys(h["value"] for d in days for h in d.get("habits") or []):
+        on = [d["day"] for d in days if any(h["value"] == value for h in d.get("habits") or [])]
+        lines.append(f"- *{HABIT_TEXT.get(value, value)}* was known on the mornings of "
+                     + ", ".join(f"{x:%b %-d}" for x in on) + ". A habit is dropped when the wins stop sharing it "
+                     "and learned again when they do.")
+    lines.append(f"- How a habit is learned: something known at entry that at least 3 in 4 winning trades had, at "
+                 f"least {round(HABIT_LIFT * 100)} points more often than the losing trades, with {HABIT_MIN}+ of "
+                 "each on record.")
+
+    lines += ["", "## Does it repeat?",
+              "Each trade is checked against the habits the bots had learned by that morning, from earlier days only, "
+              "so this is a fair test of whether a habit keeps working on days it hasn't seen."]
+    c = _checked(trades)
+    first = next((d["day"] for d in days if d.get("habits")), None)
+    if first and (c["followed"] or c["broke"]):
+        lines += [f"Every morning a habit was known, since the first one ({first:%b %-d}):", ""]
+        lines += _table({k: v for k, v in (("followed the habits", c["followed"]), ("broke a habit", c["broke"])) if v})
+        lines.append("")
+        for d in reversed(days):
+            dc = _checked(d["trades"])
+            if dc["followed"] or dc["broke"]:
+                bits = [f"{label} {len(dc[k])} ({sum(t['pnl'] > 0 for t in dc[k])} won, "
+                        f"{money(sum(t['pnl'] for t in dc[k]))})" for k, label in (("followed", "followed"), ("broke", "broke")) if dc[k]]
+                lines.append(f"- [[{page_name(d['day'])}|{d['day']:%a %b %-d}]]: " + ", ".join(bits) + ".")
+    else:
+        lines.append("Nothing to check yet: no habit had been learned before the last trade.")
+
+    if wins:
+        paid = defaultdict(int)
+        for t in wins:
+            paid[EXIT_NAME.get(t["exit_reason"], t["exit_reason"])] += 1
+        shaken = [t for t in trades if t["why"] == "shaken"]
+        lines += ["", "## How the wins were paid",
+                  f"- {len(wins)} winning trades: " + ", ".join(f"{v} by {k}" for k, v in sorted(paid.items(), key=lambda kv: -kv[1]))
+                  + ". No stop ever touched a win: a winning trade was on the right side and the move kept going.",
+                  f"- {len(shaken)} trade{'s' if len(shaken) != 1 else ''} were stopped out and then the price came "
+                  f"back their way ({money(sum(t['pnl'] for t in shaken))}): see [[{LESSONS}]]."]
+        best = next((d for d in reversed(days) if sum(t["pnl"] for t in d["trades"]) > 0), None)
+        if best:
+            lines += ["", f"## The latest winning day: [[{page_name(best['day'])}|{best['day']:%a %b %-d}]] "
+                          f"({money(sum(t['pnl'] for t in best['trades']))})", summary(best)]
+            lines += [f"- What worked: {worked(t)}." for t in best["trades"] if t["pnl"] > 0]
+
+    lines += ["", "## Each bot's notes"]
+    by_bot = defaultdict(list)
+    for t in trades:
+        by_bot[t["bot"]].append(t)
+    for bot, ts in sorted(by_bot.items(), key=lambda kv: -sum(t["pnl"] for t in kv[1])):
+        lines += ["", f"### {bot}", bot_summary(ts, habits)]
+        lines += [f"- [[{page_name(t['day'])}|{t['day']:%b %-d}]] what worked: {worked(t, own=True)}."
+                  for t in ts if t["pnl"] > 0 and t.get("day")]
+
+    lines += ["", "## From habit to rule",
+              "- The bots are programs that follow fixed rules, so this page doesn't change what they buy. A habit "
+              "becomes a rule only after it also holds on two years of bars (the test learn.py runs each night), at "
+              "the January review or sooner if asked. Until then the bots keep notes on it and every trade is "
+              "checked against it."]
+    return "\n".join(lines) + "\n"
+
+
+def bot_notes(days: list[dict]) -> dict:
+    """playbook.json for the dashboard: the habits, and each bot's summary and "How I win" notes (oldest first)."""
+    days = sorted((d for d in days if d["trades"]), key=lambda d: d["day"])
+    trades = [t for d in days for t in d["trades"]]
+    habits = habits_now(days)
+    c = _checked(trades)
+    book = {"updated": days[-1]["day"].isoformat() if days else None, "habits": [h["text"] for h in habits],
+            "habit_check": {k: {"trades": len(v), "won": sum(t["pnl"] > 0 for t in v),
+                                "pnl": round(sum(t["pnl"] for t in v), 2)} for k, v in c.items()},
+            "bots": {}}
+    by_bot = defaultdict(list)
+    for t in trades:
+        by_bot[t["bot"]].append(t)
+    for bot, ts in by_bot.items():
+        notes = []
+        for t in ts:
+            day = t["day"].isoformat() if t.get("day") else ""
+            if t["pnl"] > 0:
+                notes.append(f"{day}: what worked: {worked(t, own=True)}.")
+            if t.get("habit") == "broke":
+                notes.append(f"{day}: broke my habit ({', '.join(map(_was, t['broke']))}): {money(t['pnl'])}.")
+            elif t.get("habit") == "followed" and t["pnl"] <= 0:
+                notes.append(f"{day}: followed my habit but lost {money(t['pnl'])}: it {why(t['why'])}.")
+        book["bots"][bot] = {"summary": bot_summary(ts, habits), "notes": notes[-KEEP_NOTES:]}
+    return book
+
+
+def write_notes(learn_dir: Path, days: list[dict]) -> bool:
+    """Save playbook.json beside the bots' nightly notebook; only if the bots' learn folder exists."""
+    if not learn_dir.is_dir():
+        return False
+    p = learn_dir / "playbook.json"
+    text = json.dumps(bot_notes(days), indent=2, ensure_ascii=False)
+    try:
+        if p.read_text(encoding="utf-8") == text:
+            return False
+    except OSError:
+        pass
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(p)
+    return True
+
+
+def learn_dir_of(db: Path) -> Path:
+    return Path(db).parent.parent / "learn"         # ~/optionsbots/data/native/paper.db → ~/optionsbots/data/learn
+
+
 # ── the job ──────────────────────────────────────────────────────────────────
 
 def _write(folder: Path, name: str, text: str) -> bool:
@@ -573,6 +849,7 @@ def catch_up(db: Path, brain: Path, state: dict, now: datetime | None = None, lo
         days = all_days(con, last)
     finally:
         con.close()
+    learn(days)
     folder = brain / FOLDER
     names = [page_name(d["day"]) for d in days]
     wrote = []
@@ -583,25 +860,59 @@ def catch_up(db: Path, brain: Path, state: dict, now: datetime | None = None, lo
         if d["day"] > done:
             wrote.append(d)
     _write(folder, LESSONS, lessons_page(days))
+    _write(folder, PLAYBOOK, playbook_page(days))
+    write_notes(learn_dir_of(db), days)
     state["journal_day"] = last.isoformat()
     if log:
         for d in wrote[-1:] if first_run else wrote:
             tot = sum(t["pnl"] for t in d["trades"])
-            log("Trading", f"trade journal, {d['day']:%a %b %-d}: {money(tot)}. {summary(d)}",
-                links=(page_name(d["day"]), LESSONS),
+            c = _checked(d["trades"])
+            check = " ".join(_tally(f"Habit {k}", c[k]) for k in ("followed", "broke") if c[k])
+            log("Trading", f"trade journal, {d['day']:%a %b %-d}: {money(tot)}. {summary(d)}"
+                + (f" {check}" if check else ""),
+                links=(page_name(d["day"]), LESSONS, PLAYBOOK),
                 when=datetime.combine(d["day"], READY, ET).astimezone().replace(tzinfo=None))
     return [d["day"] for d in wrote]
 
 
-if __name__ == "__main__":                          # python3 -m worker.trade_journal [YYYY-MM-DD]: print, write nothing
+def rebuild(db: Path, brain: Path, last: date) -> int:
+    """Rewrite every page, the playbook and the bots' notes through `last` (no log line, state untouched)."""
+    con = _connect(db)
+    try:
+        days = learn(all_days(con, last))
+    finally:
+        con.close()
+    names = [page_name(d["day"]) for d in days]
+    folder = brain / FOLDER
+    for i, d in enumerate(days):
+        _write(folder, names[i], day_page(d, names[i - 1] if i else None, names[i + 1] if i + 1 < len(days) else None))
+    _write(folder, LESSONS, lessons_page(days))
+    _write(folder, PLAYBOOK, playbook_page(days))
+    write_notes(learn_dir_of(db), days)
+    return len(days)
+
+
+if __name__ == "__main__":
+    # python3 -m worker.trade_journal [YYYY-MM-DD | lessons | playbook]   print, write nothing
+    # python3 -m worker.trade_journal rebuild                            rewrite every page through the last close
     import sys
     from worker.brain_feed import _bots_dir
     db = _bots_dir() / "data" / "native" / "paper.db"
+    arg = sys.argv[1] if len(sys.argv) > 1 else "lessons"
+    now = datetime.now(ET)
+    if arg == "rebuild":
+        from core import vault_brain
+        last = now.date() if now.time() >= READY else now.date() - timedelta(days=1)
+        print(f"rewrote {rebuild(db, vault_brain.brain_dir(), last)} days")
+        sys.exit(0)
     con = _connect(db)
     try:
-        if len(sys.argv) > 1 and sys.argv[1] != "lessons":
-            print(day_page(load_day(con, date.fromisoformat(sys.argv[1]))))
+        if arg in ("lessons", "playbook"):
+            days = learn(all_days(con, now.date()))
+            print(lessons_page(days) if arg == "lessons" else playbook_page(days))
         else:
-            print(lessons_page(all_days(con, datetime.now(ET).date())))
+            day = date.fromisoformat(arg)
+            d = next((x for x in learn(all_days(con, day)) if x["day"] == day), None) or load_day(con, day)
+            print(day_page(d))
     finally:
         con.close()

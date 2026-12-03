@@ -116,6 +116,66 @@ class TradeJournalTests(unittest.TestCase):
         self.assertIn("**skip trades that go against the overnight gap**", text)
         self.assertIn("**favour trades that go with the overnight gap**", text)
 
+    def _days(self, n, good_kw=None, bad_kw=None):
+        """n days, each with one winner that went with the market and one loser that went against it."""
+        d = self.day()
+        good, bad = sorted(d["trades"], key=lambda t: t["sym"], reverse=True)
+        out = []
+        for i in range(n):
+            g = dict(good, gap=None, open_move=None, with_market=True, pnl=500.0, pct=0.5, **(good_kw or {}))
+            b = dict(bad, gap=None, open_move=None, with_market=False, pnl=-300.0, pct=-0.3, **(bad_kw or {}))
+            out.append(dict(d, day=date(2026, 11, 2) + tj.timedelta(days=i), trades=[g, b]))
+        return out
+
+    def test_a_habit_is_learned_only_from_earlier_days_then_each_trade_is_checked_against_it(self):
+        days = tj.learn(self._days(6))
+        self.assertEqual(days[4]["habits"], [])                       # 4 wins and 4 losses before day 5: too few
+        self.assertEqual([h["value"] for h in days[5]["habits"]], ["with the market"])
+        good, bad = days[5]["trades"]
+        self.assertEqual((good["habit"], bad["habit"], bad["broke"]), ("followed", "broke", ["against the market"]))
+        self.assertIsNone(days[4]["trades"][0]["habit"])
+        page = tj.day_page(days[5])
+        self.assertIn("## Habit check", page)
+        self.assertIn("✓ spy-drive followed it (+$500).", page)
+        self.assertIn("✗ iwm-drive broke it: went against the market (−$300).", page)
+        self.assertIn("Followed: 1 trade, 1 won, +$500. Broke: 1 trade, 0 won, −$300.", page)
+        self.assertIn("No winning habit learned yet", tj.day_page(days[0]))
+
+    def test_a_learned_habit_is_kept_on_a_looser_bar_so_one_bad_day_doesnt_erase_it(self):
+        t = self.day()["trades"][0]
+        wins = [dict(t, gap=None, open_move=None, pnl=1.0, with_market=i < 7) for i in range(10)]     # 70% of wins
+        losses = [dict(t, gap=None, open_move=None, pnl=-1.0, with_market=i < 3) for i in range(6)]   # 50% of losses
+        self.assertEqual(tj.habits_from(wins + losses), [])
+        self.assertEqual([h["value"] for h in tj.habits_from(wins + losses, known=("with the market",))],
+                         ["with the market"])
+
+    def test_the_playbook_and_each_bots_how_i_win_notes(self):
+        days = tj.learn(self._days(6))
+        page = tj.playbook_page(days)
+        self.assertIn("**Go the same way as the market (most of SPY, QQQ and IWM)**: 6 of 6 winning trades", page)
+        self.assertIn("| followed the habits | 1 | 1 (100%)", page)
+        self.assertIn("### spy-drive", page)
+        self.assertIn("what worked: bought SPY calls at 9:45 because it was up 0.20% from the open (with the market), "
+                      "then rode the move to the time exit: +$500 (+50%).", page)
+        self.assertIn("doesn't change what they buy", page)
+        book = tj.bot_notes(days)
+        self.assertEqual(book["habits"], ["go the same way as the market (most of SPY, QQQ and IWM)"])
+        self.assertEqual(book["habit_check"]["broke"], {"trades": 1, "won": 0, "pnl": -300.0})
+        self.assertIn("6 of 6 trades won", book["bots"]["spy-drive"]["summary"])
+        self.assertIn("6 of my 6 wins went with the market", book["bots"]["spy-drive"]["summary"])
+        self.assertTrue(book["bots"]["iwm-drive"]["notes"][-1].endswith("broke my habit (went against the market): −$300."))
+
+    def test_catch_up_writes_the_playbook_and_the_bots_notes_beside_their_notebook(self):
+        root = Path(self.tmp.name) / "optionsbots" / "data"
+        (root / "native").mkdir(parents=True)
+        (root / "learn").mkdir()
+        db = _db(root / "native" / "paper.db")
+        tj.catch_up(db, self.brain, {}, now=datetime(2026, 12, 3, 21, 20, tzinfo=timezone.utc))
+        self.assertTrue((self.brain / tj.FOLDER / f"{tj.PLAYBOOK}.md").exists())
+        book = json.loads((root / "learn" / "playbook.json").read_text())
+        self.assertEqual(book["updated"], "2026-12-03")
+        self.assertIn("what worked", book["bots"]["spy-drive"]["notes"][0])
+
 
 if __name__ == "__main__":
     unittest.main()
