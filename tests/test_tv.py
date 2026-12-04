@@ -3,6 +3,7 @@ from unittest import mock
 
 from core import samsung_tv as tv
 from plugins import tv as tv_plugin
+from worker import tv_browser
 
 
 class SamsungTVTests(unittest.TestCase):
@@ -38,6 +39,27 @@ class TVPluginTests(unittest.TestCase):
         self.assertEqual(tv_plugin._yt_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=1"), "dQw4w9WgXcQ")
         self.assertEqual(tv_plugin._yt_id("https://youtu.be/dQw4w9WgXcQ"), "dQw4w9WgXcQ")
         self.assertIsNone(tv_plugin._yt_id("https://example.com/watch?v=x"))
+
+
+class TVBrowserTests(unittest.TestCase):
+    def test_address_bar_text_becomes_a_site_or_a_google_search(self):
+        self.assertEqual(tv_browser.to_url("espn.com"), "https://espn.com")
+        self.assertEqual(tv_browser.to_url("https://x.org/a?b=1"), "https://x.org/a?b=1")
+        self.assertEqual(tv_browser.to_url("lakers score"), "https://www.google.com/search?q=lakers+score")
+        self.assertEqual(tv_browser.to_url("node.js tutorial"), "https://www.google.com/search?q=node.js+tutorial")
+
+    def test_only_the_tv_and_this_mac_may_connect(self):
+        tv_browser._tv.update(ip="192.168.10.61", at=10**12)
+        self.assertTrue(tv_browser.allowed("127.0.0.1"))
+        self.assertTrue(tv_browser.allowed("192.168.10.61"))
+        with mock.patch("core.samsung_tv.host", return_value="192.168.10.61"):
+            self.assertFalse(tv_browser.allowed("192.168.10.163"))
+        self.assertFalse(tv_browser.allowed(None))
+
+    def test_the_tv_page_stays_old_browser_safe(self):
+        js = tv_browser.TV_PAGE.split("<script>")[1]
+        for modern in ("=>", "?.", "??", "async ", "await ", "`"):
+            self.assertNotIn(modern, js)
 
 
 if __name__ == "__main__":
