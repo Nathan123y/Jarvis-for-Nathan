@@ -140,10 +140,16 @@ class TradingFeed:
             trade_journal.catch_up(self.bots / "data" / "native" / "paper.db", brain, state, log=self.log)
         self._journal_next = 0.0
 
+    def _arena(self, state: dict) -> None:
+        brain = vault_brain.brain_dir()
+        if brain is not None:
+            from worker import crypto_arena
+            crypto_arena.update(self.bots / "data" / "memebot" / "arena.json", brain, state, log=self.log)
+
     def poll(self) -> None:
         state = self._state()
         before = dict(state)
-        for step in (self._fills, self._meme, self._journal):
+        for step in (self._fills, self._meme, self._journal, self._arena):
             try:
                 step(state)
             except Exception as e:
