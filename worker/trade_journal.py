@@ -736,11 +736,21 @@ def playbook_page(days: list[dict]) -> str:
                   + ". No stop ever touched a win: a winning trade was on the right side and the move kept going.",
                   f"- {len(shaken)} trade{'s' if len(shaken) != 1 else ''} were stopped out and then the price came "
                   f"back their way ({money(sum(t['pnl'] for t in shaken))}): see [[{LESSONS}]]."]
-        best = next((d for d in reversed(days) if sum(t["pnl"] for t in d["trades"]) > 0), None)
-        if best:
-            lines += ["", f"## The latest winning day: [[{page_name(best['day'])}|{best['day']:%a %b %-d}]] "
-                          f"({money(sum(t['pnl'] for t in best['trades']))})", summary(best)]
-            lines += [f"- What worked: {worked(t)}." for t in best["trades"] if t["pnl"] > 0]
+        good = [d for d in reversed(days) if sum(t["pnl"] for t in d["trades"]) > 0]
+        if good:
+            gt = [t for d in good for t in d["trades"]]
+            kinds = defaultdict(int)
+            for d in good:
+                kinds[d["kind"] or "unknown"] += 1
+            lines += ["", "## Winning days",
+                      f"Every day the bots finished up, newest first: {len(good)} of {len(days)} trading days so far. On "
+                      f"them, {sum(t['with_market'] is True for t in gt)} of {len(gt)} trades went with the market and "
+                      f"{sum(t['pnl'] > 0 for t in gt)} won. The days were: "
+                      + ", ".join(f"{v} {k}" for k, v in sorted(kinds.items(), key=lambda kv: -kv[1])) + "."]
+            for d in good:
+                lines += ["", f"### [[{page_name(d['day'])}|{d['day']:%a %b %-d}]] "
+                              f"({money(sum(t['pnl'] for t in d['trades']))})", summary(d)]
+                lines += [f"- What worked: {worked(t)}." for t in d["trades"] if t["pnl"] > 0]
 
     lines += ["", "## Each bot's notes"]
     by_bot = defaultdict(list)
