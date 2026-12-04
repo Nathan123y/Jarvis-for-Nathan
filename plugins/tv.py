@@ -1,6 +1,10 @@
 """Control the user's Samsung smart TV over the home network: power, volume,
-apps, remote buttons, Google searches and web pages in its Internet app, and
-YouTube videos in its YouTube app.
+apps, remote buttons, web pages and YouTube videos in its YouTube app.
+
+Searches and websites go to the TV Browser (worker/tv_browser.py): today's Chrome,
+hidden on this Mac and streamed to the TV, because the TV's own Internet app is a
+2017 engine that Google only sends its old page. If the TV Browser isn't running,
+they fall back to the TV's own Internet app.
 
 Talks to the TV through core/samsung_tv.py. The first time, the TV shows an
 "Allow Jarvis?" box that the user accepts with the remote; after that it's silent.
@@ -17,7 +21,8 @@ PLUGIN = {
         "(YouTube, Netflix, Disney+, Prime Video, Spotify...), press remote buttons, search the web "
         "on the TV, open a website on the TV, or play a YouTube video on the TV. Use for 'turn on the "
         "TV', 'TV off', 'put Netflix on the TV', 'turn the TV up', 'search for X on the TV', "
-        "'play X on the TV', 'connect to my TV'. Not for the Mac's sound output (that is the "
+        "'play X on the TV', 'connect to my TV', 'open the browser on the TV'. Searches and websites "
+        "show in the TV Browser (up-to-date Chrome from this Mac, worked with the TV remote). Not for the Mac's sound output (that is the "
         "speakers tool) and not for music on the Mac (youtube_music)."
     ),
     "parameters": {
@@ -25,11 +30,11 @@ PLUGIN = {
         "properties": {
             "action": {"type": "STRING",
                        "enum": ["status", "connect", "on", "off", "volume_up", "volume_down", "mute",
-                                "app", "search", "open", "play", "key"],
+                                "app", "search", "open", "play", "key", "browser"],
                        "description": "connect: pair with the TV (first time); app: open an app; "
                                       "search: a Google search shown on the TV; open: a website on the TV; "
                                       "play: find and play a YouTube video on the TV; key: press a remote "
-                                      "button"},
+                                      "button; browser: open the TV Browser on Google"},
             "query": {"type": "STRING", "description": "For search/play: what to look for. For open: the "
                                                        "website or URL. For app: the app's name."},
             "steps": {"type": "INTEGER", "description": "For volume_up/volume_down: how many notches (default 3)"},
@@ -92,6 +97,20 @@ def _yt_id(url: str) -> str | None:
 
 def _google(query: str) -> str:
     return "https://www.google.com/search?q=" + urllib.parse.quote_plus(query) if query else "https://www.google.com/"
+
+
+def _tv_browser_up() -> bool:
+    import urllib.request
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8476/", timeout=2) as r:
+            return r.status == 200
+    except OSError:
+        return False
+
+
+def _tv_browser_url(tv, query: str = "") -> str:
+    base = f"http://{tv.local_ip()}:8476/"
+    return base + ("?q=" + urllib.parse.quote_plus(query) if query else "")
 
 
 def _find_youtube(query: str) -> tuple[str, str] | None:
@@ -160,19 +179,20 @@ def run(parameters: dict, player=None, session_memory=None) -> str:
             msg = _ensure_on(tv)
             return msg or tv.launch_app(query)
 
-        if action == "search":
+        if action in ("search", "browser"):
             msg = _ensure_on(tv)
             if msg:
                 return msg
-            if not tv.open_url(_google(query)):
+            q = query if action == "search" else ""
+            url = _tv_browser_url(tv, q) if _tv_browser_up() else _google(q)
+            if not tv.open_url(url):
                 return "The TV wouldn't open its Internet app."
-            return f"Searching {query} on the TV." if query else "Google is open on the TV."
+            return f"Searching {q} on the TV." if q else "Google is open on the TV."
 
         if action == "open":
-            url = _site_url(query)
-            if not url:
-                # A name, not an address: Google it.
-                url = _google(query)
+            url = _site_url(query) or _google(query)     # a name, not an address: Google it
+            if _tv_browser_up():
+                url = _tv_browser_url(tv, url)
             msg = _ensure_on(tv)
             if msg:
                 return msg
