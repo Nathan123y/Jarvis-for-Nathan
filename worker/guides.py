@@ -57,6 +57,10 @@ DEFAULTS = {"enabled": True,
             "short_times": "",                          # the narrated fact Shorts: off since 11-25 (user: the channel should
                                                         # be pure game footage and streamers talking, no narrator); their
                                                         # slots went to streamer clips. "12:00,16:00,..." turns them back on
+            "tip_times": "15:00,19:30",                 # narrated "how to" tip Shorts cut from no-commentary gameplay
+                                                        # (worker/tips.py), on since 12-03: the user's reference, D_Los1's
+                                                        # "You're Escaping Heists WRONG in GTA 6!", got 1.3M views; these two
+                                                        # slots came from the streamer clips. "" turns them off
             "tiktok": True,                             # off = Shorts and tall copies skip TikTok (off since 11-15)
             "instagram": True,                          # off = they skip Instagram too. It was missing here, so the stored
                                                         # "off" was dropped and GTA kept going to the stories' page (11-23)
@@ -1387,7 +1391,8 @@ def youtube_edit(video_id: str, description: str = "", thumb: str = "", cfg: Opt
 
 
 # ── the daily slots ──────────────────────────────────────────────────────────
-KINDS = (("guide", "time", "slots"), ("short", "short_times", "short_slots"))
+KINDS = (("guide", "time", "slots"), ("short", "short_times", "short_slots"), ("tip", "tip_times", "tip_slots"))
+RETRY_MIN, RETRIES = 15, 3                              # a Short whose YouTube upload failed is tried again
 
 
 def remove_files(rec: dict) -> None:
@@ -1475,12 +1480,21 @@ class GuideService:
             except Exception as exc:
                 self.log(f"guides: follow-up check failed: {exc!r}")
             st = wv.load_state(STATE)
+            pend = st.get("pending")
+            if pend and time.time() >= pend.get("next", 0):
+                return self.retry(pend, cfg)
             today = now.date().isoformat()
             for kind, times_key, slots_key in KINDS:
                 done = (st.get(slots_key) or {}).get(today, [])
                 due = wv.due_slots(cfg[times_key], done, now, late_ok_h=6 if kind == "guide" else 3)
                 if due:
                     return self._produce(kind, slots_key, today, done + due, cfg)
+            if cfg.get("tip_times"):                            # idle: keep tip moments waiting
+                try:
+                    from worker import tips
+                    tips.top_up(self.log)
+                except Exception as exc:
+                    self.log(f"tips: top-up failed: {exc!r}")
             return ""
         finally:
             self._busy.release()
@@ -1488,9 +1502,13 @@ class GuideService:
     def _produce(self, kind: str, slots_key: str, today: str, done: list, cfg: dict) -> str:
         st = wv.load_state(STATE)
         queue_key = "topic_queue" if kind == "guide" else "short_queue"
-        topic = (st.get(queue_key) or [""])[0]
+        topic = "" if kind == "tip" else (st.get(queue_key) or [""])[0]       # tips start from footage, not a topic
         try:
-            rec = make(topic, cfg, self.log, kind=kind)
+            if kind == "tip":
+                from worker import tips
+                rec = tips.make(cfg, self.log)
+            else:
+                rec = make(topic, cfg, self.log, kind=kind)
         except Busy as exc:
             st = wv.load_state(STATE)
             st["tries"] = st.get("tries", 0) + 1
@@ -1517,9 +1535,20 @@ class GuideService:
         wv.save_state(st, STATE)
         return self.deliver(rec, cfg)
 
-    def deliver(self, rec: dict, cfg: dict) -> str:
+    def retry(self, pend: dict, cfg: dict) -> str:
+        """Another go at the upload of a Short whose upload failed (a busy Mac, the post gap, a stuck dialog)."""
+        st = wv.load_state(STATE)
+        st.pop("pending", None)
+        wv.save_state(st, STATE)
+        rec = pend["rec"]
+        if not Path(rec["path"]).exists():
+            return "gone"
+        self.log(f"guides: trying the upload of \"{rec['title'][:60]}\" again (try {pend['tries'] + 1})")
+        return self.deliver(rec, cfg, tries=pend["tries"] + 1)
+
+    def deliver(self, rec: dict, cfg: dict, tries: int = 1) -> str:
         from core import phone_alerts
-        short = rec.get("kind") == "short"
+        short = rec.get("kind") in ("short", "tip")
         if not cfg["post"]:
             phone_alerts.send_text(f"🎮 Made a GTA video (not posted, posting is off): \"{rec['title']}\"\n{rec['path']}")
             return "off"
@@ -1531,6 +1560,12 @@ class GuideService:
             self.log(f"guides: YouTube upload failed: {exc}")
             link, ok = "", False
             lines.append(f"YouTube: ❌ {str(exc)[:110]}")
+            if rec.get("kind") == "tip" and tries < RETRIES and not isinstance(exc, StillChecking):
+                st = wv.load_state(STATE)                       # StillChecking = it's on the channel already
+                st["pending"] = {"rec": rec, "tries": tries, "next": time.time() + RETRY_MIN * 60}
+                wv.save_state(st, STATE)
+                self.log(f"guides: will try the upload again in {RETRY_MIN} min")
+                return "waiting"
         tall = rec if short else dict(rec, path=rec["vertical"]) if rec.get("vertical") and Path(rec["vertical"]).exists() else None
         pcfg = clips.post_settings(dict(cfg, ai_label=False))
         if tall and (cfg.get("tiktok", True) or pcfg.get("instagram")):   # the Short (or the tall copy) on TikTok and Instagram
@@ -1552,7 +1587,8 @@ class GuideService:
         self.log(f"guides: {rec['title']}: " + "; ".join(lines))
         try:
             length = f"{rec['seconds']} s" if short else f"{rec['seconds'] // 60} min"
-            phone_alerts.send_text(f"🎮 GTA {'short' if short else 'video'}: \"{rec['title']}\" ({length})\n" + "\n".join(lines)
+            what = {"tip": "tip short", "short": "short"}.get(rec.get("kind"), "video")
+            phone_alerts.send_text(f"🎮 GTA {what}: \"{rec['title']}\" ({length})\n" + "\n".join(lines)
                                    + ("" if ok else f"\nThe file is kept: {rec['path']}"))
         except Exception as exc:
             self.log(f"guides: couldn't text the post note: {exc}")
