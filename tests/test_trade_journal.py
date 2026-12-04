@@ -158,6 +158,9 @@ class TradeJournalTests(unittest.TestCase):
         self.assertIn("what worked: bought SPY calls at 9:45 because it was up 0.20% from the open (with the market), "
                       "then rode the move to the time exit: +$500 (+50%).", page)
         self.assertIn("doesn't change what they buy", page)
+        self.assertIn("## Winning days", page)
+        self.assertIn("6 of 6 trading days so far. On them, 6 of 12 trades went with the market and 6 won.", page)
+        self.assertEqual(page.count("- What worked: spy-drive bought SPY calls"), 6)
         book = tj.bot_notes(days)
         self.assertEqual(book["habits"], ["go the same way as the market (most of SPY, QQQ and IWM)"])
         self.assertEqual(book["habit_check"]["broke"], {"trades": 1, "won": 0, "pnl": -300.0})
