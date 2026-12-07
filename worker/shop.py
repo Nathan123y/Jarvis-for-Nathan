@@ -166,10 +166,21 @@ SEASONS = {
     "halloween": {"start": (9, 15), "end": (10, 20),
                   "products": ["tee", "crewneck", "hoodie", "mug", "tote"],
                   "note": "Halloween (spooky season, ghosts, skeletons, pumpkins, witches, costumes, candy)"},
+    # Valentine's (2026-12-07): the line after Christmas, so the shop is never without one. It starts the day Christmas
+    # orders close, two months ahead (Christmas started on Oct 26 and Halloween was missed: a new listing needs weeks
+    # before shoppers find it). The window runs over New Year, so its start is later in the year than its end.
+    "valentines": {"start": (12, 15), "end": (2, 5), "name": "Valentine's Day",
+                   "products": ["tee", "crewneck", "hoodie", "mug", "tote", "card"],
+                   "tags": '"funny valentines day shirt", "galentines gift", "valentines gift for him", "teacher '
+                           'valentines shirt"',
+                   "note": "Valentine's Day, February 14. Take a different angle each time: anti-Valentine's and "
+                           "happily single, Galentine's (a gift between friends), a couple's in-joke one gives the "
+                           "other, 'my dog / my cat is my valentine', or the Valentine's shirt a teacher or a nurse "
+                           "wears to work that day. Say who it's for in the title and tags, the way people search"},
 }
 SEASON_NOTE = """This design is for the shop's {name} line: make it about {note}. Same voice: funny, edgy,
-meme-literate and giftable, not a generic greeting card. Put the holiday in the title and tags (e.g. "funny
-christmas shirt", "christmas gift for coworker", "ugly christmas sweater")."""
+meme-literate and giftable, not a generic greeting card. Put the holiday in the title and tags (e.g. {tags})."""
+SEASON_TAGS = '"funny christmas shirt", "christmas gift for coworker", "ugly christmas sweater"'
 # One job each (2026-11-03): the job Christmas line, and the jobs among the plain designs' audiences
 JOBS = ["nurses", "ER nurses", "ICU nurses", "teachers", "kindergarten teachers", "accountants", "software engineers",
         "construction workers", "electricians", "plumbers", "truck drivers", "hairstylists", "dental hygienists",
@@ -409,10 +420,18 @@ _GROUPS: dict = {}                   # kind -> [(variant ids, (w, h))], one per 
 _FACTS: dict = {}                    # blueprint -> the maker's own facts about it (fabric, fit, care), for the listing
 
 
+def in_season(name: Optional[str], day) -> bool:
+    """Whether a day falls in a season's window. A window that runs over New Year starts later in the year than it ends."""
+    s = SEASONS.get(name or "")
+    if not s:
+        return False
+    md = (day.month, day.day)
+    return s["start"] <= md <= s["end"] if s["start"] <= s["end"] else md >= s["start"] or md <= s["end"]
+
+
 def season_for(day) -> Optional[str]:
     """The holiday line a day's extra design is for, or None outside every season."""
-    md = (day.month, day.day)
-    running = [n for n, x in SEASONS.items() if x["start"] <= md <= x["end"]]
+    running = [n for n in SEASONS if in_season(n, day)]
     return running[day.toordinal() % len(running)] if running else None
 
 
@@ -467,8 +486,7 @@ def christmas_style(day, slot: int, per_day: int) -> str:
 
 def season_running(name: Optional[str], day) -> bool:
     """Whether a season's selling window covers this day (unlike season_for, which takes turns when two overlap)."""
-    s = SEASONS.get(name or "")
-    return bool(s) and s["start"] <= (day.month, day.day) <= s["end"]
+    return in_season(name, day)
 
 
 def settings() -> dict:
@@ -913,6 +931,30 @@ def channel_title(rec: dict, product: str, channel: str) -> str:
     return ", ".join(parts)
 
 
+EBAY_GRACE = 86400     # eBay takes a new listing within minutes; a day on, one without its link was never taken
+
+
+def ebay_holds_slot(prod: dict, now: float) -> bool:
+    """Whether an eBay product uses one of eBay's listing slots: eBay took it (its link is on file) or it's new enough
+    that the link may still come. Until 2026-12-07 every product sent counted, taken or not, so 61 hoodies and
+    crewnecks eBay never took kept eBay "full" at 166 with 99 really listed."""
+    return bool(prod.get("url")) or now - float(prod.get("listed_at") or 0) < EBAY_GRACE
+
+
+def ebay_refused(designs: list, now: float, tries: int = 5) -> set:
+    """The product kinds eBay has never taken: sent at least `tries` times over a day ago, not one with a listing link
+    (hoodies and crewnecks: 44 and 17 sent since October, none listed; Printify doesn't say why through its API).
+    They aren't sent again, each would only sit in Printify unlisted."""
+    sent, taken = {}, set()
+    for d in designs:
+        for kind, p in (d.get("channels", {}).get("ebay") or {}).items():
+            if p.get("url"):
+                taken.add(kind)
+            elif p.get("published") and now - float(p.get("listed_at") or 0) >= EBAY_GRACE:
+                sent[kind] = sent.get(kind, 0) + 1
+    return {k for k, n in sent.items() if n >= tries and k not in taken}
+
+
 def products_in(rec: dict, channel: str) -> dict:
     """A design's products in one channel. Etsy's live in rec["products"] (the shop started there)."""
     if channel == "etsy":
@@ -1173,7 +1215,8 @@ class Shop:
         taken = [d.get("slogan", "") for d in st["designs"] if parent and d.get("spinoff_of") == parent["id"]]
         notes = shop_agents.designer_notes(nb, parent, variant=variant and bool(parent), taken=taken)
         if season:
-            notes = SEASON_NOTE.format(name=season.title(), note=SEASONS[season]["note"]) + "\n\n" + notes
+            notes = SEASON_NOTE.format(name=SEASONS[season].get("name") or season.title(), note=SEASONS[season]["note"],
+                                       tags=SEASONS[season].get("tags") or SEASON_TAGS) + "\n\n" + notes
         if style == "sweater":
             notes = SWEATER_NOTE + "\n\n" + notes
             only = only or SWEATER_PRODUCTS
@@ -1662,7 +1705,14 @@ class Shop:
         st = load_state(self.state_path)
         cfg = self.cfg()
         done = []
-        on_ebay = sum(len(d.get("channels", {}).get("ebay", {})) for d in st["designs"])
+        on_ebay = sum(1 for d in st["designs"] for p in d.get("channels", {}).get("ebay", {}).values()
+                      if ebay_holds_slot(p, self.clock()))
+        refused = ebay_refused(st["designs"], self.clock())
+        if sorted(refused) != st.get("ebay_refused"):
+            st["ebay_refused"] = sorted(refused)
+            save_state(st, self.state_path)                 # said once, not every pass
+            if refused:
+                self.log(f"shop: eBay has never taken a {' or a '.join(sorted(refused))} from us, so those stay off eBay")
         today = datetime.fromtimestamp(self.clock()).date()
         tiktok_today = sum(1 for d in st["designs"] for p in d.get("channels", {}).get("tiktok", {}).values()
                            if p.get("listed_at") and datetime.fromtimestamp(p["listed_at"]).date() == today)
@@ -1728,6 +1778,8 @@ class Shop:
                             continue                       # eBay's free slots go to new designs on its chosen kinds
                         if kind in rec.get("ebay_ended", []):
                             continue                       # taken down to make room: stays off eBay
+                        if kind in refused:
+                            continue                       # eBay has never listed one of these
                         if on_ebay >= cfg.get("ebay_max", 250) and cfg.get("ebay_rotate") and winning(rec) \
                                 and self.end_oldest_ebay(st, shop, sold):
                             on_ebay -= 1                   # a slot freed for the winner's spin-off
