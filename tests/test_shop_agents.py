@@ -69,6 +69,27 @@ class NotebookTests(unittest.TestCase):
         self.assertFalse(sa.review(nb, st, lambda p: None))                    # no answer: the old notes stay
         self.assertEqual(nb["lessons"], ["Anxiety jokes sell", "Avoid brand names"])
 
+    def test_the_analyst_sees_every_marketplace_a_design_is_on_and_old_winners(self):
+        took = {"published": True, "url": "https://www.ebay.com/itm/1"}
+        d = {"id": "new", "slogan": "SMALL TALK? IN THIS ECONOMY?", "niche": "introverts", "made": 0, "products": {},
+             "channels": {"ebay": {"tee": took, "hoodie": {"published": True, "url": ""}},      # eBay never took the hoodie
+                          "tiktok": {"tank": {"published": True, "url": ""}},
+                          "popup": {"tee": {"published": True, "url": "u"}, "mug": {"published": True, "url": "u"}}}}
+        self.assertEqual(sa.live_on(d), "eBay: tee; our own store: 2 products")
+        self.assertEqual(sa.live_on({"products": {"mug": {"published": True}}}), "Etsy: mug")
+        self.assertEqual(sa.live_on({"channels": {"tiktok": {"tee": {"published": True, "url": ""}}}}), "nothing yet")
+        winner = {"id": "w", "slogan": "I'M LOSING MY TINSEL", "niche": "holiday stress", "made": 0,
+                  "channels": {"ebay": {"tee": took}}}
+        st = {"designs": [winner] + [dict(d, id=f"n{i}") for i in range(60)]}                # the winner is 61 designs back
+        nb = sa.load(Path("/nonexistent/nb.json"))
+        nb["winners"] = [{"design": "w", "slogan": "I'M LOSING MY TINSEL", "sales": 1, "revenue": 22.99}]
+        seen = []
+        sa.review(nb, st, lambda p: seen.append(p) or {"lessons": ["x"]}, clock=lambda: 10)
+        self.assertIn("live on eBay: tee; our own store: 2 products", seen[0])
+        self.assertIn("I'M LOSING MY TINSEL", seen[0])
+        self.assertIn("SOLD 1 ($22.99)", seen[0])
+        self.assertEqual(seen[0].count("· no sales"), 60)
+
     def test_ad_spy_market_notes_reach_the_designer_until_their_date_and_survive_the_analyst(self):
         nb = sa.load(Path("/nonexistent/nb.json"))
         self.assertEqual(nb["market"], [])

@@ -457,6 +457,31 @@ class ListingTests(_Base):
         s.list_pending()
         self.assertFalse([1 for m, p, b in c.calls if m == "DELETE"])
 
+    def test_ebay_counts_only_listings_it_really_took_and_stops_sending_a_kind_it_never_takes(self):
+        c = FakeClients(shops=[{"id": 5, "sales_channel": "ebay"}])
+        s = self.shop(c, ebay_max=7, products=["tee", "hoodie"])
+        now = 1_792_900_000                               # the test shop's clock
+        st = ws.load_state(self.dir / "s.json")
+        old = now - 3 * 86400
+        for i in range(5):                                # five designs: eBay took each tee, never a hoodie
+            st["designs"].append({"id": f"d{i}", "title": f"T{i}", "slogan": f"S{i}", "made": old, "failed": True,
+                                  "channels": {"ebay": {
+                                      "tee": {"id": f"t{i}", "shop": 5, "price": 1799, "published": True,
+                                              "listed_at": old, "url": f"https://www.ebay.com/itm/{i}"},
+                                      "hoodie": {"id": f"h{i}", "shop": 5, "price": 2799, "published": True,
+                                                 "listed_at": old, "url": ""}}}})
+        ws.save_state(st, self.dir / "s.json")
+        self.assertEqual(ws.ebay_refused(st["designs"], now), {"hoodie"})
+        self.assertTrue(ws.ebay_holds_slot({"url": "", "listed_at": now - 3600}, now))      # an hour old: may still come
+        self.assertFalse(ws.ebay_holds_slot({"url": "", "listed_at": old}, now))
+        s.make_design(only=["tee", "hoodie"])             # 10 sent, 5 really listed: under the limit of 7
+        done = s.list_pending()
+        rec = ws.load_state(self.dir / "s.json")["designs"][-1]
+        self.assertEqual(list(rec["channels"]["ebay"]), ["tee"])                            # the tee went, no hoodie
+        self.assertEqual(len([d for d in done if "eBay" in d]), 1)
+        self.assertFalse([t for k, t in self.sent if "free limit" in t])
+        self.assertEqual(ws.load_state(self.dir / "s.json")["ebay_refused"], ["hoodie"])
+
     def test_a_failing_channel_does_not_hold_up_the_other(self):
         c = FakeClients(shops=[{"id": 9, "sales_channel": "etsy"}, {"id": 5, "sales_channel": "ebay"}])
         s = self.shop(c)
@@ -1195,7 +1220,22 @@ class SeasonTests(unittest.TestCase):
         self.assertEqual(ws.season_for(date(2026, 10, 27)), "christmas")
         self.assertEqual({ws.season_for(date(2026, 11, 1)), ws.season_for(date(2026, 11, 2))}, {"christmas", "thanksgiving"})
         self.assertEqual(ws.season_for(date(2026, 11, 25)), "christmas")
-        self.assertIsNone(ws.season_for(date(2026, 12, 20)))
+        self.assertEqual(ws.season_for(date(2026, 12, 14)), "christmas")
+        self.assertIsNone(ws.season_for(date(2027, 3, 1)))
+
+    def test_valentines_follows_christmas_over_new_year(self):
+        from datetime import date
+        for day in (date(2026, 12, 15), date(2026, 12, 31), date(2027, 1, 1), date(2027, 2, 5)):
+            self.assertEqual(ws.season_for(day), "valentines", day)
+            self.assertTrue(ws.season_running("valentines", day))
+        self.assertIsNone(ws.season_for(date(2027, 2, 6)))                    # too late to arrive by the 14th
+        self.assertFalse(ws.season_running("valentines", date(2026, 12, 14)))
+        self.assertFalse(ws.season_running("christmas", date(2027, 1, 10)))
+        note = ws.SEASON_NOTE.format(name=ws.SEASONS["valentines"]["name"], note=ws.SEASONS["valentines"]["note"],
+                                     tags=ws.SEASONS["valentines"]["tags"])
+        self.assertIn("Valentine's Day line", note)
+        self.assertNotIn("christmas", note.lower())
+        self.assertTrue(set(ws.SEASONS["valentines"]["products"]) <= set(ws.PRODUCTS))
 
 
 if __name__ == "__main__":

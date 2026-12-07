@@ -50,7 +50,8 @@ eBay). Each evening you rewrite your own notebook so tomorrow's Trend Scout and 
 Your notebook so far:
 {lessons}
 
-Everything the shop has made, newest first (age in days, what it was, which products are live, sales):
+What the shop has made lately, newest first, with every design that ever sold (age in days, what it was, where it is
+listed, sales). "Our own store" has no shoppers of its own: a design listed only there has not been seen by anyone.
 {designs}
 
 Problems since your last review:
@@ -194,17 +195,38 @@ def on_sale(nb: dict, st: dict, design_id: str, price: float, clock: Callable[[]
 
 
 # ── Analyst's evening review ───────────────────────────────────────────────────────────────────────────────────────────────────
+MARKETS = (("etsy", "Etsy"), ("ebay", "eBay"), ("tiktok", "TikTok Shop"))
+
+
+def live_on(d: dict) -> str:
+    """Where shoppers can buy a design, for the Analyst: per marketplace the product kinds it really took (the
+    listing's link is on file), then how many products are on our own store, which takes everything but has no
+    shoppers of its own. Until 2026-12-07 this read only the Etsy slot, so every design made after Etsy's daily
+    listings stopped (2026-11-19) looked unlisted, and the notebook said nothing was live anywhere."""
+    parts = []
+    for key, name in MARKETS:
+        prods = (d.get("products") if key == "etsy" else (d.get("channels") or {}).get(key)) or {}
+        kinds = sorted(k for k, p in prods.items() if p.get("published") and (p.get("url") or key == "etsy"))
+        if kinds:
+            parts.append(f"{name}: {', '.join(kinds)}")
+    own = sum(1 for p in ((d.get("channels") or {}).get("popup") or {}).values() if p.get("published"))
+    if own:
+        parts.append(f"our own store: {own} products")
+    return "; ".join(parts) or "nothing yet"
+
+
 def review(nb: dict, st: dict, ask: Optional[Callable[[str], Optional[dict]]], clock: Callable[[], float] = time.time) -> bool:
     if not ask:
         return False
     now = clock()
     sold = {w["design"]: w for w in nb["winners"]}
+    recent = st["designs"][-60:]
+    older = [d for d in st["designs"][:-60] if d.get("id") in sold]      # what sold stays in view however old it is
     rows = []
-    for d in reversed(st["designs"][-60:]):
-        live = sorted(k for k, p in (d.get("products") or {}).items() if p.get("published"))
+    for d in reversed(older + recent):
         w = sold.get(d.get("id"))
         rows.append(f"- {(now - d.get('made', now)) / 86400:.0f}d old · \"{d.get('slogan')}\" · theme: {d.get('niche')} · "
-                    f"{'spin-off · ' if d.get('spinoff_of') else ''}live as {', '.join(live) or 'nothing yet'} · "
+                    f"{'spin-off · ' if d.get('spinoff_of') else ''}live on {live_on(d)} · "
                     + (f"SOLD {w['sales']} (${w['revenue']:.2f})" if w else "no sales"))
     since = nb.get("reviewed_at", 0)
     problems = [p["text"] for p in nb["problems"] if p["at"] > since] or ["none"]
