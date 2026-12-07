@@ -1422,8 +1422,9 @@ def queue_followups(cfg: dict, log: Callable = print, stats: Optional[dict] = No
     """A Short or clip that passed `followup_views` gets `followups` new Shorts about it, at the front of the queue.
     Each winner is followed up once (guides.json "followed")."""
     n, bar = int(cfg.get("followups") or 0), int(cfg.get("followup_views") or 0)
-    if n <= 0 or bar <= 0:
-        return []
+    if n <= 0 or bar <= 0 or not str(cfg.get("short_times") or "").strip():
+        return []       # no narrated Shorts (off since 11-25) = nothing would ever make these; a winning clip is
+                        # followed up by the clip bot instead, which puts its streamer's clips first (clips.ranked)
     if stats is None:
         from worker import yt_stats
         stats = yt_stats.refresh()
@@ -1442,6 +1443,23 @@ def queue_followups(cfg: dict, log: Callable = print, stats: Optional[dict] = No
         st["short_queue"] = new + (st.get("short_queue") or [])
         wv.save_state(st, STATE)
     return new
+
+
+BACKLOG_DAYS = 7                                        # an unposted tip older than this is left alone
+
+
+def waiting_tip(st: dict, now: Optional[float] = None) -> Optional[dict]:
+    """A tip Short that was made but never reached YouTube (every upload try failed, 12-04 and 12-06): it goes out
+    at the next tip time in place of a new one, so a finished video is never lost. Not one YouTube already holds
+    (still being checked), not one being retried right now, not one that has failed on two days, not an old one."""
+    now = now or time.time()
+    retrying = ((st.get("pending") or {}).get("rec") or {}).get("path")
+    for v in st.get("videos") or []:
+        if (v.get("kind") == "tip" and not v.get("posted") and not v.get("link") and not v.get("on_channel")
+                and v.get("path") != retrying and int(v.get("fails") or 0) < 2
+                and now - float(v.get("made") or 0) < BACKLOG_DAYS * 86400 and Path(str(v.get("path") or "")).exists()):
+            return v
+    return None
 
 
 class GuideService:
@@ -1503,6 +1521,12 @@ class GuideService:
         st = wv.load_state(STATE)
         queue_key = "topic_queue" if kind == "guide" else "short_queue"
         topic = "" if kind == "tip" else (st.get(queue_key) or [""])[0]       # tips start from footage, not a topic
+        back = waiting_tip(st) if kind == "tip" else None
+        if back:
+            st[slots_key] = {today: done}
+            wv.save_state(st, STATE)
+            self.log(f"guides: posting the tip made earlier that never uploaded: \"{back['title'][:60]}\"")
+            return self.deliver(back, cfg)
         try:
             if kind == "tip":
                 from worker import tips
@@ -1552,13 +1576,13 @@ class GuideService:
         if not cfg["post"]:
             phone_alerts.send_text(f"🎮 Made a GTA video (not posted, posting is off): \"{rec['title']}\"\n{rec['path']}")
             return "off"
-        lines, ok = [], True
+        lines, ok, held = [], True, False
         try:
             link = youtube_upload(rec, cfg, self.log)
             lines.append(f"YouTube: ✅ {link}")
         except Exception as exc:
             self.log(f"guides: YouTube upload failed: {exc}")
-            link, ok = "", False
+            link, ok, held = "", False, isinstance(exc, StillChecking)
             lines.append(f"YouTube: ❌ {str(exc)[:110]}")
             if rec.get("kind") == "tip" and tries < RETRIES and not isinstance(exc, StillChecking):
                 st = wv.load_state(STATE)                       # StillChecking = it's on the channel already
@@ -1583,6 +1607,9 @@ class GuideService:
             if v.get("path") == rec["path"]:
                 v.update(posted=bool(link), link=link)
                 v.pop("_why", None)
+                if not link:                                    # waiting_tip reads these two
+                    v["fails"] = int(v.get("fails") or 0) + 1
+                    v["on_channel"] = bool(v.get("on_channel") or held)
         wv.save_state(st, STATE)
         self.log(f"guides: {rec['title']}: " + "; ".join(lines))
         try:

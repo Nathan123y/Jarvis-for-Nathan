@@ -143,7 +143,7 @@ class ShortTests(unittest.TestCase):
 class SlotTests(unittest.TestCase):
     def test_nothing_before_the_start_then_each_kind_at_its_times(self):
         with tempfile.TemporaryDirectory() as d:
-            cfg = dict(g.DEFAULTS, start_date="2026-11-13", time="16:00", short_times="12:00,19:30")
+            cfg = dict(g.DEFAULTS, start_date="2026-11-13", time="16:00", short_times="12:00,19:30", tip_times="")
             made = []
 
             def fake(topic, cfg, log, kind="guide"):

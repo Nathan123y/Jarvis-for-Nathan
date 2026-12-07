@@ -415,6 +415,18 @@ def _refuse_paused(profile: Path) -> None:
                       f"(python3 -m worker.social_gate resume {plat})")
 
 
+def attach(p, port: int, timeout: float = 60000):
+    """Playwright joined to the Chrome on this Mac's `port`. is_local tells it the Chrome shares our disk, so an upload
+    hands Chrome the file's path. Without it Playwright reads the whole video and pushes it through the page as text:
+    that took over a minute for the 30-45 MB tip Shorts on a full Mac ("set_input_files: Timeout 60000ms", 11-26..12-06)
+    and refuses anything over 50 MB."""
+    url = f"http://127.0.0.1:{port}"
+    try:
+        return p.chromium.connect_over_cdp(url, timeout=timeout, is_local=True)
+    except TypeError:                                   # a Playwright older than 1.58 has no is_local
+        return p.chromium.connect_over_cdp(url, timeout=timeout)
+
+
 def real_chrome(p, profile: Path, visible: bool, size=(1280, 900)):
     """Connect to the account's always-open Chrome (starting it if needed). visible = put it on screen for the
     user (a sign-in), and park it again afterwards. A frozen account's window stays on screen so the code can go in."""
@@ -422,7 +434,7 @@ def real_chrome(p, profile: Path, visible: bool, size=(1280, 900)):
     _refuse_paused(profile)
     ensure(profile, size)
     _ensure_window(port_for(profile), HOMES.get(platform_of(profile), "about:blank"))
-    browser = p.chromium.connect_over_cdp(f"http://127.0.0.1:{port_for(profile)}", timeout=60000)
+    browser = attach(p, port_for(profile))
     ctx = _RealContext(browser, profile, park_on_close=visible)
     pg = ctx.pages[0]
     if visible:
