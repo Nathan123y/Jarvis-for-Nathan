@@ -154,6 +154,7 @@ class TradeJournalTests(unittest.TestCase):
         page = tj.playbook_page(days)
         self.assertIn("**Go the same way as the market (most of SPY, QQQ and IWM)**: 6 of 6 winning trades", page)
         self.assertIn("| followed the habits | 1 | 1 (100%)", page)
+        self.assertIn("**Would it raise the win rate?**", page)
         self.assertIn("### spy-drive", page)
         self.assertIn("what worked: bought SPY calls at 9:45 because it was up 0.20% from the open (with the market), "
                       "then rode the move to the time exit: +$500 (+50%).", page)
@@ -178,6 +179,19 @@ class TradeJournalTests(unittest.TestCase):
         book = json.loads((root / "learn" / "playbook.json").read_text())
         self.assertEqual(book["updated"], "2026-12-03")
         self.assertIn("what worked", book["bots"]["spy-drive"]["notes"][0])
+
+
+class WhatIfTests(unittest.TestCase):
+    def test_it_compares_the_trades_as_taken_with_only_the_ones_that_matched(self):
+        c = {"followed": [{"pnl": 100.0}, {"pnl": -40.0}, {"pnl": 60.0}], "broke": [{"pnl": -300.0}]}
+        line = tj.what_if(c)
+        self.assertIn("As traded: 2 of 4 won (50%), −$180.", line)
+        self.assertIn("Taking only the trades that matched the habits: 2 of 3 won (67%), +$120.", line)
+        self.assertIn("1 trade skipped so far", line)
+
+    def test_nothing_to_compare_while_every_trade_matches(self):
+        line = tj.what_if({"followed": [{"pnl": 100.0}], "broke": []})
+        self.assertIn("would have changed nothing yet", line)
 
 
 if __name__ == "__main__":
