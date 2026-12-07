@@ -30,6 +30,15 @@ class AttachTests(unittest.TestCase):
         self.assertEqual(p.chromium.connect_over_cdp.call_args.kwargs, {"timeout": 60000})
 
 
+class LinkTests(unittest.TestCase):
+    def test_the_video_link_is_read_from_the_dialog_and_is_empty_while_its_missing(self):
+        pg = MagicMock()
+        pg.locator.return_value.first.get_attribute.return_value = "https://youtube.com/shorts/abcdefghijk"
+        self.assertEqual(g._video_link(pg), "https://youtube.com/shorts/abcdefghijk")
+        pg.locator.return_value.first.get_attribute.side_effect = TimeoutError("not there yet")
+        self.assertEqual(g._video_link(pg), "")
+
+
 class AnswerTests(unittest.TestCase):
     def test_a_bare_list_of_shots_becomes_the_object_asked_for(self):
         raw = tips.answer('[{"start": 1, "end": 4, "what": "a"}, {"start": 4, "end": 9, "what": "b"}]', "shots")
