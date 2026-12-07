@@ -1226,6 +1226,14 @@ def _open_upload_dialog(pg, want: str, log: Callable) -> None:
     raise RuntimeError("YouTube Studio's upload dialog wouldn't open (Create / upload buttons not found)")
 
 
+def _video_link(pg, timeout: float = 8000) -> str:
+    """The new video's link as Studio's upload dialog shows it ("" while it isn't there yet)."""
+    try:
+        return pg.locator("a[href*='youtu.be/'], a[href*='youtube.com/shorts/']").first.get_attribute("href", timeout=timeout) or ""
+    except Exception:
+        return ""
+
+
 def youtube_upload(rec: dict, cfg: Optional[dict] = None, log: Callable = print, dry_run: bool = False) -> str:
     """Uploads through YouTube Studio. Returns the video's link (or a dry-run note); raises on failure (screenshot kept)."""
     from playwright.sync_api import sync_playwright
@@ -1295,21 +1303,21 @@ def youtube_upload(rec: dict, cfg: Optional[dict] = None, log: Callable = print,
                 pg.wait_for_timeout(2500)
             vis = str(cfg["visibility"]).upper()
             pg.locator(f"tp-yt-paper-radio-button[name='{vis}']").first.click(timeout=30000)
-            link = ""
-            try:
-                link = pg.locator("a[href*='youtu.be/'], a[href*='youtube.com/shorts/']").first.get_attribute("href", timeout=8000) or ""
-            except Exception:
-                pass
+            link = _video_link(pg)
             end = time.time() + 3600                            # wait for the file itself to finish uploading
             while time.time() < end:
                 text = (pg.locator("span.progress-label, ytcp-video-upload-progress").first.inner_text(timeout=10000) or "").lower()
                 if "uploading" not in text and "%" not in text:
                     break
                 pg.wait_for_timeout(4000)
+            # the dialog is reached within seconds now that Chrome takes the file by its path, sometimes before Studio
+            # shows the link (12-07: posted with no link, so its views went uncounted): read it again once the file is up
+            link = link or _video_link(pg)
             if dry_run:
                 pg.screenshot(path=str(shot))
                 return f"dry run: ready to publish as {vis.lower()} on channel {want} ({link or 'no link yet'}; screenshot {shot})"
             _publish(pg, "#done-button", log)
+            link = link or _video_link(pg, 5000)                # the "Video published" box shows it too
             pg.screenshot(path=str(shot))
             gate.record("youtube", rec.get("path"))
             return link or "posted"
