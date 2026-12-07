@@ -438,6 +438,19 @@ def write_note(clip: Path, credit: str, site: str, url: str, title: str = "") ->
 
 
 # ── one pass ─────────────────────────────────────────────────────────────────
+def by_record(names: list[str], scores: dict) -> list[str]:
+    """The listed streamers, those whose clips do best on our channel first; the rest keep their listed order."""
+    return sorted(names, key=lambda n: -float(scores.get(n.lstrip("@").lower(), 0.0)))
+
+
+def live_room(ch: str, scores: dict, waiting: list[float], stock: int) -> int:
+    """How many more live moments of this streamer may go into the inbox. Clips waiting from streamers who do worse
+    on our channel don't count against one who does better (a full inbox of them used to keep a winner's new
+    moments out), but the inbox never holds more than three times `stock`."""
+    mine = float(scores.get(ch.lower(), 0.0))
+    return min(stock * 2 - sum(1 for s in waiting if s >= mine), stock * 3 - len(waiting))
+
+
 class Scout:
     def __init__(self, log: Callable[[str], None] = print):
         self.log = log
@@ -566,13 +579,20 @@ class Scout:
         st["live_at"] = time.time()
         heard = dict(st.get("live_heard") or {})
         wv.save_state(st, clips.STATE)
-        room = int(cfg["stock"]) * 2 - len(clips.inbox(settle_s=0)) if room is None else room   # live clips may overfill: they're the freshest
+        scores = clips.streamer_scores()                    # winners are looked at first and always have room
+        there = clips.inbox(settle_s=0)
+        waiting = [float(scores.get(clips.source_for(f)[0].lower(), 0.0)) for f in there]
+        fixed = room is not None
+        room = int(cfg["stock"]) * 2 - len(there) if room is None else room   # live clips may overfill: they're the freshest
         names, got = _list(cfg["game_names"]), 0
         on_twitch = set()
         clips.INBOX.mkdir(parents=True, exist_ok=True)
-        for ch in _list(cfg["twitch"]):
-            if got >= room:
-                break
+        for ch in by_record(_list(cfg["twitch"]), scores):
+            left = room - got if fixed else live_room(ch, scores, waiting, int(cfg["stock"])) - got
+            if left <= 0:
+                if fixed:
+                    break
+                continue
             try:
                 details(f"https://www.twitch.tv/{ch}")              # raises when the channel isn't live
             except Exception:
@@ -596,7 +616,7 @@ class Scout:
                     sound, start = live_span(info, "audio", Path(tmp) / "sound.mp4", start, end)
                     spans = loud_moments(loudness(sound), int(cfg["live_per_look"]))
                 heard[vid] = end
-                for a, b in spans[:max(0, room - got)]:
+                for a, b in spans[:max(0, left)]:
                     at = int(start + a)
                     dest = clips.INBOX / f"@{ch} live-{vid}-{at}.mp4"
                     live_span(info, "720", dest, at, int(start + b))
@@ -619,6 +639,8 @@ class Scout:
         (up to `live_taps` at once), and what has been recorded since the last look is listened to for moments."""
         wanted = [("kick", ch, f"https://kick.com/{ch}") for ch in _list(cfg.get("kick"))] \
             + [("youtube", h.lstrip("@"), f"https://www.youtube.com/{h}/live") for h in _list(cfg.get("youtube"))]
+        scores = clips.streamer_scores()                    # only `live_taps` streams are recorded at once: winners first
+        wanted.sort(key=lambda w: -float(scores.get(w[1].lower(), 0.0)))
         keep, got = max(6, int(float(cfg["live_listen_min"]) * 60 / SEG)), 0
         for site, ch, url in wanted:
             key = f"{site}-{ch}"

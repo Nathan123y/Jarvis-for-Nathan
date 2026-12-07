@@ -56,8 +56,14 @@ CAM_H = 500
 GAME_Y, GAME_H = PICTURE_Y + CAM_H, PICTURE_H - CAM_H
 DEFAULTS = {"enabled": True,
             # five a day (user, 11-14: "hundreds of short funny clips"); since 11-25 they also take the narrated
-            # Shorts' old slots, as the GTA channel is clips only. Hourly posting killed views in early November
-            "times": "12:00,15:00,17:00,19:30,21:00",
+            # Shorts' old slots, as the GTA channel is clips only. Hourly posting killed views in early November.
+            # 12-07: the times follow the views. 5 PM clips hit (100+ views) 8 times in 10, noon / 3 PM / 9 PM and
+            # after-midnight clips about 1 in 20, so the noon and 9 PM clips moved to follow the 5 PM one
+            # (`python3 -m worker.yt_stats hours` shows the count per hour)
+            "times": "17:00,18:00,19:00",
+            # the time that works best gets the best clip: until it has gone out today, any other post leaves the
+            # top-ranked waiting clip alone ("" = no holding back)
+            "best_time": "17:00",
             "instagram": False,             # off = GTA clips never go to Instagram, even while the daily videos do (11-19)
             "tiktok": True,                 # off = the clip skips TikTok (set off 11-15: the account's views were at zero)
             # a moment caught on a live stream doesn't wait for the next time above: it's cut and posted as soon as
@@ -549,6 +555,37 @@ def make(src: Path, cfg: Optional[dict] = None, log: Callable = print, plan_with
             "src": str(src), "key": fingerprint(src), "voiced": bool(voice), "captioned": bool(subs), "facecam": bool(cam), "made": time.time()}
 
 
+def streamer_scores() -> dict:
+    """{streamer: how their clips do on our channel} (worker/yt_stats.py); {} when there's nothing to go on."""
+    try:
+        from worker import yt_stats
+        return yt_stats.streamer_scores()
+    except Exception:
+        return {}
+
+
+def ranked(files: list[Path], scores: Optional[dict] = None, hold_best: bool = False) -> list[Path]:
+    """The waiting clips in the order to try them. Moments from live streams first (they date fastest), then the
+    streamers whose clips have done best on our channel (user, 12-07: new videos follow what does well), then
+    oldest first as before. hold_best = the day's best time is still to come: the top clip is kept for it and is
+    only tried now if every other clip fails."""
+    scores = scores or {}
+    out = sorted(files, key=lambda f: (" live-" not in f.name, -float(scores.get(source_for(f)[0].lower(), 0.0))))
+    return out[1:] + out[:1] if hold_best and len(out) > 1 else out
+
+
+def holding_best(cfg: dict, done: list, due: list, now: datetime) -> bool:
+    """Is the day's best time still ahead (not posted, not the one being posted now)?"""
+    best = str(cfg.get("best_time") or "").strip()
+    if not best or best in done or best in due or best not in [t.strip() for t in str(cfg["times"]).split(",")]:
+        return False
+    try:
+        h, m = (int(x) for x in best.split(":"))
+    except ValueError:
+        return False
+    return now < now.replace(hour=h, minute=m, second=0, microsecond=0)
+
+
 def spaced_ok(cfg: dict, st: dict, now: datetime) -> bool:
     """Long enough since the last post (catching up after a gap mustn't put clips out back to back)."""
     return now.timestamp() - float(st.get("last_post") or 0) >= float(cfg.get("min_gap_min") or 0) * 60
@@ -617,7 +654,7 @@ class ClipService:
                     self._set_aside(f, "too old to post")
                 else:
                     waiting.append(f)
-            waiting.sort(key=lambda f: " live-" not in f.name)   # moments from live streams go first: they date fastest
+            waiting = ranked(waiting, streamer_scores(), holding_best(cfg, done, due, now))
             if not due:
                 waiting = [f for f in waiting if " live-" in f.name] if live_ok(cfg, st, now) else []
                 if not waiting:

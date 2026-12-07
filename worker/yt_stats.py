@@ -36,7 +36,8 @@ def _uploads() -> list[dict]:
             vid = video_id(str(v.get("youtube") or v.get("link") or ""))
             if vid:
                 kind = "clip" if src == "clips" else str(v.get("kind") or "guide")
-                out.append({"id": vid, "title": str(v.get("title", "")), "kind": kind, "made": float(v.get("made") or 0)})
+                out.append({"id": vid, "title": str(v.get("title", "")), "kind": kind, "made": float(v.get("made") or 0),
+                            "credit": str(v.get("credit") or "").lower()})
     return out
 
 
@@ -109,7 +110,83 @@ def prompt_line(kinds: tuple[str, ...], what: str) -> str:
             f"never copy a title.")
 
 
+# ── what the winners have in common ──────────────────────────────────────────
+HIT = 100                               # views that make a clip a hit on this channel (the median clip gets about 5)
+HALF_LIFE_DAYS = 21                     # a hit from three weeks ago counts half as much as one from today
+
+
+def _cached() -> dict:
+    """The saved counts, never fetched here: the clip pass asks every minute."""
+    try:
+        return json.loads(CACHE.read_text()).get("videos") or {}
+    except Exception:
+        return {}
+
+
+def judged(now: float | None = None) -> list[dict]:
+    """Our clips whose views say something: a day and a half old, or already a hit. Each with its streamer, the
+    hour of day it went up and `mark` = log10(1 + views)."""
+    import math
+    now = now or time.time()
+    who = {u["id"]: u["credit"] for u in _uploads() if u["kind"] == "clip"}
+    out = []
+    for vid, v in _cached().items():
+        views, made = int(v.get("views") or 0), float(v.get("made") or 0)
+        if v.get("kind") != "clip" or not made or (now - made < MIN_AGE_S and views < HIT):
+            continue
+        out.append({"id": vid, "title": v.get("title", ""), "views": views, "made": made, "mark": math.log10(1 + views),
+                    "credit": who.get(vid) or str(v.get("credit") or ""), "hour": time.localtime(made).tm_hour})
+    return out
+
+
+def hour_marks(rows: list[dict], k: float = 3) -> tuple[dict, float]:
+    """({hour of day: the usual mark of a clip posted then}, the usual mark over all hours). An hour with few clips
+    leans on the overall figure."""
+    if not rows:
+        return {}, 0.0
+    overall = sum(r["mark"] for r in rows) / len(rows)
+    by: dict = {}
+    for r in rows:
+        by.setdefault(r["hour"], []).append(r["mark"])
+    return {h: (sum(xs) + k * overall) / (len(xs) + k) for h, xs in by.items()}, overall
+
+
+def streamer_scores(now: float | None = None, k: float = 2) -> dict:
+    """{streamer: how their clips do on OUR channel}: above 0 = better than other clips posted at the same hour,
+    below 0 = worse; a streamer we haven't posted is 0. Compared within the hour because the hour alone decides
+    most of a clip's views (5 PM clips: 8 hits in 10; noon and after midnight: 1 in 20, as of 12-07). Recent clips
+    count more, and a streamer with only a clip or two stays near 0."""
+    now = now or time.time()
+    rows = judged(now)
+    usual, overall = hour_marks(rows)
+    total, weight = {}, {}
+    for r in rows:
+        if not r["credit"]:
+            continue
+        w = 0.5 ** ((now - r["made"]) / 86400 / HALF_LIFE_DAYS)
+        total[r["credit"]] = total.get(r["credit"], 0.0) + w * (r["mark"] - usual.get(r["hour"], overall))
+        weight[r["credit"]] = weight.get(r["credit"], 0.0) + w
+    return {name: round(total[name] / (weight[name] + k), 3) for name in total}
+
+
+def hours_report(now: float | None = None) -> list[tuple]:
+    """[(hour, clips posted, hits, median views)] for every hour of day we've posted clips in."""
+    by: dict = {}
+    for r in judged(now):
+        by.setdefault(r["hour"], []).append(r["views"])
+    return [(h, len(xs), sum(1 for x in xs if x >= HIT), sorted(xs)[len(xs) // 2]) for h, xs in sorted(by.items())]
+
+
 if __name__ == "__main__":
+    import sys
+    if sys.argv[1:2] == ["hours"]:                      # which posting hours work
+        for h, n, hits, mid in hours_report():
+            print(f"{h:02d}:00  {n:>3} clips  {hits:>2} hits ({100 * hits // n:>3}%)  median {mid:,} views")
+        raise SystemExit(0)
+    if sys.argv[1:2] == ["streamers"]:                  # whose clips work
+        for name, sc in sorted(streamer_scores().items(), key=lambda kv: -kv[1]):
+            print(f"{sc:+.2f}  {name}")
+        raise SystemExit(0)
     vs = sorted(refresh(force=True).values(), key=lambda v: -v.get("views", 0))
     print(f"{len(vs)} videos, {sum(v['views'] for v in vs):,} views")
     for v in vs[:15]:

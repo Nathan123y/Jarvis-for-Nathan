@@ -58,6 +58,8 @@ DEFAULTS = {"searches": "{game} gameplay no commentary,{game} walkthrough no com
 W, H, FPS = 1080, 1920, 30
 FW, FH, FY = 1080, 1420, 250                # the gameplay crop and where it sits (the reference: y 240-1660)
 LEAD = 0.25                                 # the narrator starts almost at once, like the reference
+BUSY_WAIT_S = 20                            # the pause before asking Gemini again after a 503
+TRY_MOMENTS = 3                             # waiting moments tried in one go before the tip is given up
 PINK = "&H00FF3CF0&"                        # #F03CFF in ASS's BGR
 WPS = 2.7                                   # the narrator's words per second
 
@@ -128,6 +130,26 @@ def windows(duration: float, minutes: float) -> list[tuple[int, int]]:
     return out
 
 
+def answer(text: str, key: str):
+    """Gemini's JSON answer as the object that was asked for. It sometimes sends the bare list of shots or moments
+    with no object around it ("Extra data" to a plain parse: the 19:30 tip of 12-06 was lost to that), or the
+    object inside a list."""
+    t = (text or "").strip()
+    m = re.search(r"```(?:json)?\s*(.*?)```", t, re.S)
+    if m:
+        t = m.group(1).strip()
+    try:
+        raw = json.loads(t)
+    except ValueError:
+        return wv._json_from(t)
+    if isinstance(raw, list) and raw and all(isinstance(x, dict) for x in raw):
+        if all("start" in x for x in raw):
+            return {key: raw}
+        if len(raw) == 1:
+            return raw[0]
+    return raw
+
+
 def watch(url: str, a: float, b: float, prompt: str, detail: bool = False, log: Callable = print):
     """Gemini watches seconds a-b of a YouTube video by its link. The parsed JSON, or None if it couldn't."""
     from core import gemini
@@ -140,9 +162,7 @@ def watch(url: str, a: float, b: float, prompt: str, detail: bool = False, log: 
             r = c.models.generate_content(
                 model=model, contents=[types.Part(file_data=types.FileData(file_uri=url, mime_type="video/*"), video_metadata=meta), prompt],
                 config=types.GenerateContentConfig(response_mime_type="application/json", media_resolution=res))
-            raw = wv._json_from(r.text)
-            if isinstance(raw, list) and len(raw) == 1 and isinstance(raw[0], dict):
-                raw = raw[0]                                    # it sometimes wraps the object in a list
+            raw = answer(r.text, "shots" if detail else "moments")
             if isinstance(raw, dict):
                 return raw
             log(f"tips: {model} gave no JSON for {url[-11:]}")
@@ -150,6 +170,8 @@ def watch(url: str, a: float, b: float, prompt: str, detail: bool = False, log: 
             log(f"tips: {model} couldn't watch {url[-11:]} ({str(exc)[:90]})")
             if "429" in str(exc):
                 time.sleep(guides.INDEX_WAIT_S)
+            elif "503" in str(exc) or "UNAVAILABLE" in str(exc):    # overloaded: usually back within the minute
+                time.sleep(BUSY_WAIT_S)
     return None
 
 
@@ -577,12 +599,24 @@ def make(cfg: Optional[dict] = None, log: Callable = print, resume: Optional[Pat
             st = load()
         if not st["moments"]:
             raise guides.Busy("no tip moment found yet (Gemini watched footage but nothing fit, or it's busy)")
-        m = st["moments"][0]
-        d = detail(m, log)
-        st = load()
-        st["moments"] = [x for x in st["moments"] if (x["source"], x["start"]) != (m["source"], m["start"])]
-        st["used"] = (st["used"] + [{"lesson": m["lesson"], "source": m["source"], "start": m["start"], "at": time.time()}])[-300:]
-        save(st)
+        m = d = None
+        for cand in list(st["moments"])[:TRY_MOMENTS]:      # a moment that can't be cut is dropped and the next is tried:
+            try:                                            # one bad moment used to cost the whole tip (12-06 19:32)
+                m, d = cand, detail(cand, log)
+            except guides.Busy:
+                raise
+            except RuntimeError as exc:
+                m = None
+                log(f"tips: \"{str(cand.get('title') or cand['lesson'])[:50]}\" can't be cut ({exc}); trying the next moment")
+            st = load()
+            st["moments"] = [x for x in st["moments"] if (x["source"], x["start"]) != (cand["source"], cand["start"])]
+            st["used"] = (st["used"] + [{"lesson": cand["lesson"], "source": cand["source"], "start": cand["start"],
+                                         "at": time.time()}])[-300:]
+            save(st)
+            if d is not None:
+                break
+        if d is None:
+            raise guides.Busy("the waiting tip moments couldn't be cut; looking for new ones")
         mfile.write_text(json.dumps({"moment": m, "detail": d}, indent=1))
     length = d["b"] - d["a"]
 
