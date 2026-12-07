@@ -26,7 +26,7 @@ class CryptoArenaPageTests(unittest.TestCase):
 
     def test_the_page_shows_standings_graveyard_and_news(self):
         text = ca.page(state([{"day": "2026-12-13", "text": "Dip Bouncer died: it ran out of lives"}]))
-        self.assertIn("| **Fear Buyer** | 12 (11.4) | $90.00* | $100.00 | BTC | 3 | 2 (1) |", text)
+        self.assertIn("| **Fear Buyer** | 11 (11.4) | $90.00* | $100.00 | BTC | 3 | 2 (1) |", text)
         self.assertNotIn("**Dip Bouncer** |", text)
         self.assertIn("**Dip Bouncer** died 2026-12-13", text)
         self.assertIn("- 2026-12-13: Dip Bouncer died", text)

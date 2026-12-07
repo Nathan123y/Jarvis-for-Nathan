@@ -24,7 +24,7 @@ def page(st: dict) -> str:
              "Seven agents, each a different daily rule, trade equal shares of the crypto paper account. Each starts with 10 "
              "lives, earns a life for every 5 % of its stake it makes, loses one for every 5 % it loses, and pays a tenth of a "
              "life a week just for being alive, so sitting still costs a life every 10 weeks. Lives are counted at Sunday's "
-             "close (UTC); a life is lost only when it's used up. At zero an agent dies and its child (the same rule with its numbers nudged) takes the money "
+             "close (UTC), and only whole lives count: 9.9 and 10.3 both show as 10. At zero an agent dies and its child (the same rule with its numbers nudged) takes the money "
              "left. The real account holds what the living agents hold, in proportion to their wallets.", ""]
     if not live:
         return "\n".join(lines + ["The arena hasn't opened yet."]) + "\n"
@@ -33,7 +33,7 @@ def page(st: dict) -> str:
     for a in live:
         held = ", ".join(sorted(s.split("/")[0] for s in a["lots"])) or "cash"
         worth = a["cash"] + sum(l["spent"] for l in a["lots"].values())
-        lines.append(f"| **{a['name']}** | {math.ceil(a['lives'])} ({a['lives']:.1f}) | ${worth:,.2f}* | ${a['stake']:,.2f} | "
+        lines.append(f"| **{a['name']}** | {10 + math.trunc(a['lives'] - 10)} ({a['lives']:.1f}) | ${worth:,.2f}* | ${a['stake']:,.2f} | "
                      f"{held} | {a['weeks']} | {a['trades']} ({a['wins']}) |")
     lines += ["", "\\* wallet at cost for coins still held; the live value is on the crypto bot's status.", "", "## The rules they play"]
     lines += [f"- **{a['name']}** {a['rule']}." + (f" Child of {a['parent']}." if a.get("parent") else "") for a in live]
