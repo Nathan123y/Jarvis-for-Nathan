@@ -680,6 +680,26 @@ def bot_summary(ts: list[dict], habits: list[dict]) -> str:
     return " ".join(out)
 
 
+def what_if(c: dict) -> str:
+    """Would knowing how they win have raised the win rate? The trades as taken, against the same days with every
+    habit-breaking trade left out. Nothing was left out for real: the notes never change what the bots buy."""
+    f, everything = c["followed"], c["followed"] + c["broke"]
+
+    def rate(ts):
+        won = sum(t["pnl"] > 0 for t in ts)
+        return f"{won} of {len(ts)} won ({round(100 * won / len(ts))}%), {money(sum(t['pnl'] for t in ts))}"
+
+    head = "**Would it raise the win rate?** The notes don't change what the bots buy, so this is a what-if. "
+    if not c["broke"]:
+        return head + (f"Every trade since then matched the habits ({rate(f)}), so skipping the ones that didn't "
+                       "would have changed nothing yet.")
+    if not f:
+        return head + f"No trade since then matched the habits ({rate(everything)} as traded)."
+    return head + (f"As traded: {rate(everything)}. Taking only the trades that matched the habits: {rate(f)}. "
+                   f"That is {len(c['broke'])} trade{'s' if len(c['broke']) != 1 else ''} skipped so far, too few to "
+                   "call it yet.")
+
+
 def playbook_page(days: list[dict]) -> str:
     days = sorted((d for d in days if d["trades"]), key=lambda d: d["day"])
     trades = [t for d in days for t in d["trades"]]
@@ -716,7 +736,7 @@ def playbook_page(days: list[dict]) -> str:
     if first and (c["followed"] or c["broke"]):
         lines += [f"Every morning a habit was known, since the first one ({first:%b %-d}):", ""]
         lines += _table({k: v for k, v in (("followed the habits", c["followed"]), ("broke a habit", c["broke"])) if v})
-        lines.append("")
+        lines += ["", what_if(c), ""]
         for d in reversed(days):
             dc = _checked(d["trades"])
             if dc["followed"] or dc["broke"]:
