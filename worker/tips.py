@@ -359,10 +359,11 @@ def _secs(v) -> float:
 
 def from_clock(times: list, a: float, span: float) -> list:
     """(start, end) pairs Gemini gave as minutes.seconds of the WHOLE video (flash-lite: 11.24 ... 12.25 for 11:24 to
-    12:25), as seconds into the stretch [a, a + span]. Read as stretch seconds they'd be one second of footage. Only
-    when every time reads as a clock inside the stretch and all of them sit in a sliver of it; else unchanged."""
+    12:25, and 269.24 ... for 4:29:24 deep into a long walkthrough), as seconds into the stretch [a, a + span]. Read
+    as seconds they'd be one second of footage, or none at all. Only when every time reads as a clock inside the
+    stretch and the numbers as written sit within a sliver of each other (a minute is 1.0); else unchanged."""
     ts = [t for p in times for t in p if t >= 0]
-    if a < 60 or not ts or max(ts) > span + 2 or max(ts) - min(ts) >= span / 4:
+    if a < 60 or not ts or max(ts) - min(ts) >= span / 4:
         return times
 
     def clock(t: float):
