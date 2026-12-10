@@ -94,6 +94,8 @@ class FakeClients:
                                                           for v in body["variants"]]}
         if "/orders.json" in path:
             return {"data": self.orders}
+        if method == "GET" and "/products.json?" in path:        # a store's product list: empty
+            return {"data": [], "last_page": 1}
         return {}
 
 
@@ -405,6 +407,18 @@ class ListingTests(_Base):
         s.make_design(only=["tee", "mug", "sticker"])
         done = s.list_pending()
         self.assertEqual(len(done), 1)                    # 48 live + 1 stuck (no external) use 49 of 50 slots
+
+    def test_tiktok_gets_nothing_while_printify_cant_count_the_store(self):
+        class Blind(FakeClients):
+            def printify(self, method, path, body=None):
+                if path.startswith("shops/4/products.json?"):
+                    raise ConnectionError("Printify timed out")
+                return super().printify(method, path, body)
+        s = self.shop(Blind(shops=[{"id": 4, "sales_channel": "tiktok"}]), tiktok_products=["tee", "mug"])
+        s.make_design(only=["tee", "mug"])
+        self.assertEqual(s.list_pending(), [])
+        rec = ws.load_state(self.dir / "s.json")["designs"][0]
+        self.assertEqual(rec.get("channels", {}).get("tiktok", {}), {})
 
     def test_tiktok_never_relists_a_product_taken_off(self):
         s = self.shop(FakeClients(shops=[{"id": 4, "sales_channel": "tiktok"}]), tiktok_products=["tee", "mug"])
