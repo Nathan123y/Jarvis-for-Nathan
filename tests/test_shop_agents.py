@@ -162,6 +162,45 @@ class CycleTests(_Base):
             svc.run_once(s, now=now)                                           # today's daily design is done: no second one
         self.assertEqual(len(ws.load_state(self.dir / "s.json")["designs"]), count)
 
+    def test_daily_designs_without_a_winner_go_to_the_buyers_who_buy_on_ebay(self):
+        c = ThinkingClients(shops=[{"id": 9, "sales_channel": "etsy"}])
+        s = self.shop(c)
+        svc = ws.ShopService(log=lambda m: None, notify=lambda k, t: self.sent.append((k, t)))
+        now = datetime(2027, 3, 3, 0, 5)                                       # no season running
+        s.clock = lambda: now.timestamp()
+        notes = []
+        for line, want in (("seller", "seller"), ("", None)):
+            cfg = dict(ws.DEFAULTS, time="00:00", designs_per_day=1, holiday_per_day=0, daily_line=line)
+            st = ws.load_state(self.dir / "s.json")
+            for d in st["designs"]:
+                d["made"] = 1_000_000_000                                      # yesterday's: today's slot is free
+            ws.save_state(st, self.dir / "s.json")
+            with patch.object(ws, "settings", lambda: cfg), patch.object(ws, "video_topics", lambda *a: []), \
+                    patch("worker.storefront.publish", lambda *a, **k: ""):
+                svc.run_once(s, now=now)
+            notes.append(c.notes)
+            rec = ws.load_state(self.dir / "s.json")["designs"][-1]
+            self.assertEqual(rec.get("style"), want)
+            self.assertNotIn("season", rec)
+            self.assertNotIn("only", rec)                                      # the usual products, eBay's tee among them
+        seller = ws.load_state(self.dir / "s.json")["designs"][-2]
+        self.assertIn(seller["audience"], ws.LINES["seller"]["audiences"])
+        self.assertEqual(seller["look"], "retro")
+        self.assertIn("PICTURE-FIRST", notes[0])
+        self.assertIn(seller["audience"], notes[0])
+        self.assertNotIn("PICTURE-FIRST", notes[1])
+        self.assertIn("cat lovers", ws.SELLER_BUYERS)
+        self.assertEqual(len(ws.SELLER_BUYERS), len(set(ws.SELLER_BUYERS)))
+
+    def test_the_scout_picks_viral_things_for_the_buyers_who_buy(self):
+        nb = sa.load(Path("/nonexistent/nb.json"))
+        asks = []
+        ask = lambda p: asks.append(p) or {"picks": [{"phrase": "Snow Leopard Paws", "where": "KYM", "buyer": "cat lovers",
+                                                      "why": "x", "angle": "PAW INSPECTION"}]}
+        text = sa.scout(nb, "KYM:\n- Snow Leopard Paws", ask, "2026-12-10", buyers="cat lovers, Bigfoot fans")
+        self.assertIn("cat lovers, Bigfoot fans", asks[0])
+        self.assertIn('"Snow Leopard Paws" (KYM, for cat lovers)', text)
+
     def test_christmas_winners_stop_spinning_off_after_christmas_orders_close(self):
         self.assertTrue(ws.season_running("christmas", datetime(2026, 12, 14)))
         self.assertFalse(ws.season_running("christmas", datetime(2026, 12, 15)))
