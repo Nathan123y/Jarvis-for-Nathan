@@ -178,8 +178,12 @@ def watch(url: str, a: float, b: float, prompt: str, detail: bool = False, log: 
     c = gemini.client(timeout_ms=900000)
     meta = types.VideoMetadata(start_offset=f"{int(a)}s", end_offset=f"{int(b)}s", fps=2 if detail else None)
     res = types.MediaResolution.MEDIA_RESOLUTION_HIGH if detail else types.MediaResolution.MEDIA_RESOLUTION_LOW
-    for model in ("gemini-3.5-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite"):   # the better model twice: its
-        try:                                                                           # per-minute limit clears
+    # the better model twice: its per-minute limit clears. The close second-by-second watch never falls back to
+    # flash-lite: while flash was overloaded (503) it answered with no usable shots and the moment was thrown away
+    # (12-10 04:01); without an answer the tip waits and the moment is kept
+    models = ("gemini-3.5-flash", "gemini-3.5-flash") + (() if detail else ("gemini-3.5-flash-lite",))
+    for model in models:
+        try:
             r = c.models.generate_content(
                 model=model, contents=[types.Part(file_data=types.FileData(file_uri=url, mime_type="video/*"), video_metadata=meta), prompt],
                 config=types.GenerateContentConfig(response_mime_type="application/json", media_resolution=res))
@@ -326,11 +330,16 @@ def detail(m: dict, log: Callable = print) -> dict:
     raw = watch(m["url"], a, b, DETAIL_PROMPT.format(game=guides.settings()["game"], lesson=m["lesson"]), detail=True, log=log)
     if raw is None:
         raise guides.Busy("Gemini couldn't watch the moment closely")
+    listed = [s for s in raw.get("shots") or [] if isinstance(s, dict)]
+    span = lambda s: (wv._num(s.get("start"), -1), wv._num(s.get("end"), -1))
+    fits = lambda s, off: 0 <= span(s)[0] - off < span(s)[1] - off <= b - a + 2
+    # the times should count from the stretch's start; when none do but they fit counted from the video's start,
+    # they're read that way
+    off = a if a > 0 and not any(fits(s, 0) for s in listed) and any(fits(s, a) for s in listed) else 0
     shots = []
-    for s in raw.get("shots") or []:
-        if not isinstance(s, dict):
-            continue
-        x, y = wv._num(s.get("start"), -1), wv._num(s.get("end"), -1)
+    for s in listed:
+        x, y = span(s)
+        x, y = x - off, y - off
         if 0 <= x < y <= b - a + 2:
             shots.append({"start": round(x, 1), "end": round(min(y, b - a), 1),
                           "what": re.sub(r"\s+", " ", str(s.get("what") or "")).strip()[:200],
@@ -338,7 +347,9 @@ def detail(m: dict, log: Callable = print) -> dict:
                           "focus": str(s.get("focus") or "center").lower() if str(s.get("focus") or "").lower() in ("left", "right") else "center",
                           "keep": s.get("keep") is not False})
     if len(shots) < 4:
-        raise RuntimeError(f"Gemini's shot list of the moment is too thin ({len(shots)} shots)")
+        times = ", ".join(f"{span(s)[0]:g}-{span(s)[1]:g}" for s in listed[:4])
+        raise RuntimeError(f"Gemini's shot list of the moment is too thin ({len(shots)} shots of {len(listed)} listed"
+                           f"{': ' + times if times else ''}; the stretch is {b - a:.0f} s)")
     tidy = lambda xs: [re.sub(r"\s+", " ", str(x)).strip()[:240] for x in xs or [] if str(x).strip()][:10]
     return {"a": a, "b": b, "shots": shots, "facts": tidy(raw.get("facts")), "doubts": tidy(raw.get("doubts"))}
 
