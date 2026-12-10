@@ -1756,8 +1756,9 @@ class Shop:
         # TikTok's daily budget goes to the newest clean designs first (the holiday ones that matter now)
         budget, tiktok_ok = cfg.get("tiktok_per_day", 25) - tiktok_today, {}     # list position -> new listings it may make
         live = self.tiktok_live(stores["tiktok"]["id"]) if "tiktok" in stores and budget > 0 else None
-        if live is not None:
-            budget = min(budget, cfg.get("tiktok_max", 100) - live)
+        # when Printify can't say how full the store is, nothing goes to TikTok this pass: listing anyway let a whole
+        # day's 25 pile up as products TikTok never took, twice while the store was already at its limit (12-03, 12-04)
+        budget = min(budget, cfg.get("tiktok_max", 100) - live) if live is not None else 0
         sold = {i for x in st.get("sales_log") or [] for i in x.get("designs") or []}
         winning = lambda d: d.get("id") in sold or bool(d.get("spinoff_of"))
         # the winner and its spin-offs/variants first, then newest
