@@ -178,11 +178,15 @@ def watch(url: str, a: float, b: float, prompt: str, detail: bool = False, log: 
     c = gemini.client(timeout_ms=900000)
     meta = types.VideoMetadata(start_offset=f"{int(a)}s", end_offset=f"{int(b)}s", fps=2 if detail else None)
     res = types.MediaResolution.MEDIA_RESOLUTION_HIGH if detail else types.MediaResolution.MEDIA_RESOLUTION_LOW
-    # the better model twice: its per-minute limit clears. The close second-by-second watch never falls back to
-    # flash-lite: while flash was overloaded (503) it answered with no usable shots and the moment was thrown away
-    # (12-10 04:01); without an answer the tip waits and the moment is kept
-    models = ("gemini-3.5-flash", "gemini-3.5-flash") + (() if detail else ("gemini-3.5-flash-lite",))
-    for model in models:
+    # the better model twice: its per-minute limit clears. The close second-by-second watch doesn't fall back to
+    # flash-lite while flash is only overloaded (503) or at its per-minute limit: then the tip waits and the moment is
+    # kept (12-10 04:01). Once flash's free DAILY quota is spent (20 a day; 12-10 it ran out before 05:00 and every
+    # retry until midnight failed), flash-lite watches closely too, and detail() reads its clock-style times
+    for model in ("gemini-3.5-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite"):
+        if _OUT_TODAY.get(model, 0) > time.time():
+            continue
+        if detail and model.endswith("-lite") and _OUT_TODAY.get("gemini-3.5-flash", 0) <= time.time():
+            continue
         try:
             r = c.models.generate_content(
                 model=model, contents=[types.Part(file_data=types.FileData(file_uri=url, mime_type="video/*"), video_metadata=meta), prompt],
@@ -197,11 +201,27 @@ def watch(url: str, a: float, b: float, prompt: str, detail: bool = False, log: 
                 if _gemini_answers(c):                      # the key works, so it's this video: no other model will open it
                     raise Unwatchable(f"Gemini can't open {url[-11:]} (age-restricted, private or removed)") from exc
                 return None                                 # the key itself is refused: nothing to blame the video for
-            if "429" in str(exc):
+            until = _daily_limit(exc)
+            if until:                                       # waiting a minute won't help: not again before it resets
+                _OUT_TODAY[model] = until
+                log(f"tips: {model}'s free daily limit is used up until {datetime.fromtimestamp(until):%H:%M}")
+            elif "429" in str(exc):
                 time.sleep(guides.INDEX_WAIT_S)
             elif "503" in str(exc) or "UNAVAILABLE" in str(exc):    # overloaded: usually back within the minute
                 time.sleep(BUSY_WAIT_S)
     return None
+
+
+_OUT_TODAY: dict = {}                       # model -> when its free daily quota comes back
+
+
+def _daily_limit(exc: Exception) -> float:
+    """When a 429 is the free tier's requests-per-DAY limit: the time it resets (Gemini's retryDelay), else 0."""
+    s = str(exc)
+    if "429" not in s or "PerDay" not in s:
+        return 0.0
+    m = re.search(r"retryDelay'?\"?:\s*'?\"?(\d+(?:\.\d+)?)s", s)
+    return time.time() + (float(m.group(1)) if m else 3600.0)
 
 
 SCOUT_PROMPT = """Watch this stretch of {game} gameplay footage. You are looking for moments to turn into a viral
@@ -324,6 +344,35 @@ def scout(log: Callable = print, want: int = 1) -> int:
     return added
 
 
+def _secs(v) -> float:
+    """A time as Gemini wrote it: seconds, or "m:ss" / "h:mm:ss" text. -1 when it isn't a time."""
+    if isinstance(v, str) and ":" in v:
+        try:
+            out = 0.0
+            for x in v.strip().split(":"):
+                out = out * 60 + float(x)
+            return out
+        except ValueError:
+            return -1.0
+    return wv._num(v, -1)
+
+
+def from_clock(times: list, a: float, span: float) -> list:
+    """(start, end) pairs Gemini gave as minutes.seconds of the WHOLE video (flash-lite: 11.24 ... 12.25 for 11:24 to
+    12:25), as seconds into the stretch [a, a + span]. Read as stretch seconds they'd be one second of footage. Only
+    when every time reads as a clock inside the stretch and all of them sit in a sliver of it; else unchanged."""
+    ts = [t for p in times for t in p if t >= 0]
+    if a < 60 or not ts or max(ts) > span + 2 or max(ts) - min(ts) >= span / 4:
+        return times
+
+    def clock(t: float):
+        whole, frac = int(t), round((t - int(t)) * 100)
+        return whole * 60 + frac if frac < 60 else None
+    if any(clock(t) is None or not a - 3 <= clock(t) <= a + span + 3 for t in ts):
+        return times
+    return [tuple(clock(t) - a if t >= 0 else t for t in p) for p in times]
+
+
 def detail(m: dict, log: Callable = print) -> dict:
     """The moment shot by shot. Times are seconds into the stretch [m["a"], m["b"]] it was watched over."""
     a, b = max(0.0, m["start"] - 6), m["end"] + 6
@@ -331,14 +380,13 @@ def detail(m: dict, log: Callable = print) -> dict:
     if raw is None:
         raise guides.Busy("Gemini couldn't watch the moment closely")
     listed = [s for s in raw.get("shots") or [] if isinstance(s, dict)]
-    span = lambda s: (wv._num(s.get("start"), -1), wv._num(s.get("end"), -1))
-    fits = lambda s, off: 0 <= span(s)[0] - off < span(s)[1] - off <= b - a + 2
+    times = from_clock([(_secs(s.get("start")), _secs(s.get("end"))) for s in listed], a, b - a)
+    fits = lambda p, off: 0 <= p[0] - off < p[1] - off <= b - a + 2
     # the times should count from the stretch's start; when none do but they fit counted from the video's start,
     # they're read that way
-    off = a if a > 0 and not any(fits(s, 0) for s in listed) and any(fits(s, a) for s in listed) else 0
+    off = a if a > 0 and not any(fits(p, 0) for p in times) and any(fits(p, a) for p in times) else 0
     shots = []
-    for s in listed:
-        x, y = span(s)
+    for s, (x, y) in zip(listed, times):
         x, y = x - off, y - off
         if 0 <= x < y <= b - a + 2:
             shots.append({"start": round(x, 1), "end": round(min(y, b - a), 1),
@@ -347,9 +395,9 @@ def detail(m: dict, log: Callable = print) -> dict:
                           "focus": str(s.get("focus") or "center").lower() if str(s.get("focus") or "").lower() in ("left", "right") else "center",
                           "keep": s.get("keep") is not False})
     if len(shots) < 4:
-        times = ", ".join(f"{span(s)[0]:g}-{span(s)[1]:g}" for s in listed[:4])
+        given = ", ".join(f"{s.get('start')}-{s.get('end')}" for s in listed[:4])
         raise RuntimeError(f"Gemini's shot list of the moment is too thin ({len(shots)} shots of {len(listed)} listed"
-                           f"{': ' + times if times else ''}; the stretch is {b - a:.0f} s)")
+                           f"{': ' + given if given else ''}; the stretch is {b - a:.0f} s)")
     tidy = lambda xs: [re.sub(r"\s+", " ", str(x)).strip()[:240] for x in xs or [] if str(x).strip()][:10]
     return {"a": a, "b": b, "shots": shots, "facts": tidy(raw.get("facts")), "doubts": tidy(raw.get("doubts"))}
 
