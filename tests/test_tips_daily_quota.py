@@ -74,6 +74,14 @@ class ClockTimeTests(unittest.TestCase):
     def test_minutes_dot_seconds_of_the_whole_video_become_stretch_seconds(self):
         self.assertEqual(tips.from_clock([(11.24, 11.38), (12.06, 12.25)], 684, 62), [(0, 14), (42, 61)])
 
+    def test_clock_times_deep_into_a_long_video(self):          # 12-10 09:14: 269.24 ... = 4:29:24 of the walkthrough
+        self.assertEqual(tips.from_clock([(269.24, 269.28), (269.28, 269.45), (270.02, 270.20)], 16158, 62),
+                         [(6, 10), (10, 27), (44, 62)])
+
+    def test_whole_video_seconds_are_left_to_the_offset_check(self):
+        times = [(16160, 16166), (16166, 16175), (16175, 16200)]
+        self.assertEqual(tips.from_clock(times, 16158, 62), times)
+
     def test_early_stretches_are_never_read_as_clocks(self):
         self.assertEqual(tips.from_clock([(0.2, 0.4), (0.4, 0.5)], 0, 62), [(0.2, 0.4), (0.4, 0.5)])
 
