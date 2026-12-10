@@ -100,6 +100,23 @@ class MakeTests(unittest.TestCase):
         self.assertEqual(st["bad"], ["gone"])
         self.assertEqual(st["moments"], [])
 
+    def test_moments_of_a_source_only_kept_from_scouting_are_still_used(self):
+        """st["bad"] also holds sources whose later stretch had a facecam: their waiting moments are fine (12-10 03:30 the
+        morning batch skipped both waiting moments because of that)."""
+        moments = [{"source": "scouted-out", "start": 10, "end": 40, "lesson": "first", "title": "First", "url": "u1", "score": 9}]
+
+        class Stop(Exception):
+            pass
+        with tempfile.TemporaryDirectory() as d:
+            with patch.object(tips, "STATE", Path(d) / "tips.json"), patch.object(g, "WORK", Path(d) / "work"), \
+                    patch.object(tips, "detail", return_value={"a": 4.0, "b": 46.0, "shots": [], "facts": [], "doubts": []}), \
+                    patch.object(tips, "write_script", side_effect=Stop):
+                st = tips.load()
+                st["moments"], st["bad"] = moments, ["scouted-out"]
+                tips.save(st)
+                with self.assertRaises(Stop):                    # it went on to write the script: the moment was used
+                    tips.make({}, lambda m: None)
+
 
 if __name__ == "__main__":
     unittest.main()
