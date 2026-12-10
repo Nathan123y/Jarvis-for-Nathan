@@ -2250,7 +2250,7 @@ class ShopService:
             return
         st["tries"][today] = tried + 1
         studio.save(st)
-        studio.make(studio.next_concepts(1), log=self.log)
+        studio.make(studio.next_concepts(1, log=self.log, invent_more=True), log=self.log)
 
     def storefront(self, shop: "Shop", today: str, force: bool = False) -> None:
         """Rebuild the public storefront (worker/storefront.py) after new listings, else once a day."""
