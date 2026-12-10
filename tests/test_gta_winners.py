@@ -107,7 +107,8 @@ class BacklogTests(unittest.TestCase):
 
     def test_the_waiting_tip_goes_out_at_the_next_tip_time_instead_of_a_new_one(self):
         with tempfile.TemporaryDirectory() as d:
-            cfg = dict(g.DEFAULTS, start_date="2026-12-01", time="", short_times="", tip_times="15:00,19:30")
+            cfg = dict(g.DEFAULTS, start_date="2026-12-01", time="", short_times="", tip_times="15:00,19:30",
+                       schedule_ahead=False)
             lost = self._tip(d, "lost.mp4", posted=False, link="")
             with patch.object(g, "STATE", Path(d) / "guides.json"), patch.object(g, "settings", lambda: cfg), \
                     patch.object(tips, "make", side_effect=AssertionError("no new tip should be made")), \

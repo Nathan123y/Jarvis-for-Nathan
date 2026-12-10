@@ -10,7 +10,8 @@ from unittest.mock import patch
 from worker import clips
 from worker import facecam
 
-CFG = dict(clips.DEFAULTS, times="11:00,14:00,15:30,19:30,20:30")   # the slot tests are written around these times
+CFG = dict(clips.DEFAULTS, times="11:00,14:00,15:30,19:30,20:30",   # the slot tests are written around these times
+           schedule_ahead=False)                                     # and post at each time (the batch: test_yt_schedule)
 RAW = {"ok": True, "start": 12, "end": 40, "title": "He landed a JET on the yacht 🚀 #gta", "highlight": ["jet", "the yacht"],
        "hook": "He has  never flown before.", "caption": "would you bail?", "hashtags": ["#Jet", "GTA6", "yacht party"]}
 INFO = {"duration": 60.0, "w": 1920, "h": 1080, "audio": True}
@@ -250,7 +251,7 @@ class LoudTests(unittest.TestCase):
 
     def test_live_moments_post_right_away_but_spaced_and_capped(self):
         now = datetime(2026, 11, 19, 16, 0)
-        cfg = dict(clips.DEFAULTS)
+        cfg = dict(clips.DEFAULTS, schedule_ahead=False)
         self.assertTrue(clips.live_ok(cfg, {}, now))
         t = now.timestamp()
         self.assertFalse(clips.live_ok(cfg, {"live_posts": {"2026-11-19": [t - 600]}}, now))

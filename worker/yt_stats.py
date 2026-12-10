@@ -36,7 +36,9 @@ def _uploads() -> list[dict]:
             vid = video_id(str(v.get("youtube") or v.get("link") or ""))
             if vid:
                 kind = "clip" if src == "clips" else str(v.get("kind") or "guide")
-                out.append({"id": vid, "title": str(v.get("title", "")), "kind": kind, "made": float(v.get("made") or 0),
+                # "made" here = when it went up for viewers: a scheduled video's "at", else when it was made and posted
+                out.append({"id": vid, "title": str(v.get("title", "")), "kind": kind,
+                            "made": float(v.get("at") or v.get("made") or 0),
                             "credit": str(v.get("credit") or "").lower()})
     return out
 

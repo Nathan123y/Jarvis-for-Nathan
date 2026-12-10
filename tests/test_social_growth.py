@@ -103,7 +103,7 @@ class FollowupTests(unittest.TestCase):
             stats = {"a": {"title": "Hood friends", "kind": "clip", "views": 4206, "made": now - 86400},
                      "b": {"title": "Old hit", "kind": "short", "views": 1346, "made": now - 10 * 86400},
                      "c": {"title": "Flop", "kind": "short", "views": 4, "made": now - 86400}}
-            cfg = {"followups": 2, "followup_views": 500}
+            cfg = {"followups": 2, "followup_views": 500, "short_times": "12:00"}   # only while narrated Shorts are on (12-07)
             self.assertEqual(len(guides.queue_followups(cfg, lambda m: None, stats)), 2)
             self.assertEqual(guides.queue_followups(cfg, lambda m: None, stats), [])
             q = wv.load_state(guides.STATE)["short_queue"]

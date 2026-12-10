@@ -111,8 +111,9 @@ def fingerprint(video) -> str:
 
 # ── the gate ─────────────────────────────────────────────────────────────────
 def check(platform: str, niche: Optional[str] = None, video=None, now: Optional[float] = None,
-          cfg: Optional[dict] = None, path: Optional[Path] = None) -> None:
-    """Raises Blocked when this post mustn't go out now. niche=None skips the topic rule."""
+          cfg: Optional[dict] = None, path: Optional[Path] = None, at: Optional[float] = None) -> None:
+    """Raises Blocked when this post mustn't go out now. niche=None skips the topic rule. at = the time it goes
+    public when that's later than now (a scheduled upload): the day's cap and the gap are counted at that time."""
     now = now or time.time()
     cfg = cfg or settings()
     rules = cfg["accounts"].get(platform) or {}
@@ -124,14 +125,19 @@ def check(platform: str, niche: Optional[str] = None, video=None, now: Optional[
         raise Blocked(f"{NAMES.get(platform, platform)} is frozen: {fz.get('why', '')[:120]}")
     if niche and rules.get("niche") and niche != rules["niche"]:
         raise Blocked(f"{NAMES.get(platform, platform)} is for {rules['niche']} only, not {niche}")
-    day = datetime.fromtimestamp(now).date()
+    when = max(now, at or now)
+    day = datetime.fromtimestamp(when).date()
     times = [t for t in st["posts"].get(platform, []) if datetime.fromtimestamp(t).date() == day]
     if rules.get("per_day") and len(times) >= int(rules["per_day"]):
-        raise Blocked(f"{NAMES.get(platform, platform)} already had {len(times)} posts today (cap {rules['per_day']})")
-    last = max(st["posts"].get(platform, []) or [0])
+        raise Blocked(f"{NAMES.get(platform, platform)} already had {len(times)} posts "
+                      f"{'today' if day == datetime.fromtimestamp(now).date() else 'that day'} (cap {rules['per_day']})")
+    # the nearest post either side: a scheduled one may be counted at a time still to come
+    near = min(st["posts"].get(platform, []) or [0], key=lambda t: abs(when - t))
     gap = float(rules.get("gap_min") or 0) * 60
-    if gap and now - last < gap:
-        raise Blocked(f"{NAMES.get(platform, platform)} posted {int((now - last) / 60)} min ago (gap {int(gap / 60)} min)")
+    if gap and abs(when - near) < gap:
+        apart = int(abs(when - near) / 60)
+        raise Blocked(f"{NAMES.get(platform, platform)} " + (f"posted {apart} min ago" if near <= when else
+                      f"has a post scheduled {apart} min after this one") + f" (gap {int(gap / 60)} min)")
     fp = fingerprint(video) if video else ""
     if fp and fp in st["uploads"].get(platform, []):
         raise Blocked(f"this exact video is already on {NAMES.get(platform, platform)}")
