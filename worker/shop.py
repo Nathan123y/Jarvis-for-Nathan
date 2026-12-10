@@ -253,7 +253,40 @@ party or that a coworker buys them. Mix Christmas with their job's jargon, tools
 in a Christmas way (a stethoscope in a Santa hat, a toolbox with tinsel). Mild swearing at most: a boss or coworker
 has to be able to give it. Title and tags lead with the job, the way people search: "{audience} christmas shirt",
 "christmas gift for {audience}", "{audience} gift", "funny {audience} christmas"."""},
+    # 2026-12-10 (user: "we arent selling anything, we need to find more viral things to sell"): the daily designs
+    # go to the buyers eBay's sold listings show buying shirts at our price ($22 + $4 postage). Seller Hub's product
+    # research, the 30 days to Dec 10: one shop's retro cat tees at $22-24 + $4 sold 10-16 each; Bigfoot tees 13-40;
+    # a dad/daughter hoodie at $35 sold 17; breed-mom, deer-hunting, mechanic and electrician jokes 5-34. Every one
+    # is picture-first (the cat, the Bigfoot, the dog IS the design) and named by what the buyer searches. Our
+    # meme-voice jokes ("COLLAPSING UNDER MINIMAL PRESSURE" and 17 variants) had 0 sales. Cats come up most, since
+    # they had the most proof at our price.
+    "seller": {"products": None, "look": "retro",
+               "audiences": ["cat lovers (a vintage mid-century style cat)",
+                             "Bigfoot and Sasquatch fans",
+                             "cat lovers (an old-school tattoo-flash style cat)",
+                             "dog moms and dads of one breed (german shepherd, golden retriever, labrador, dachshund, "
+                             "pit bull, husky or another popular breed; name it)",
+                             "cat lovers (a cat doing something absurd, meme-style)",
+                             "dads and daughters (or dads and sons)",
+                             "mechanics and car guys",
+                             "cat lovers (a cat among flowers, cottagecore)",
+                             "UFO and alien fans",
+                             "deer hunters",
+                             "fishermen",
+                             "chicken keepers",
+                             "electricians and tradesmen"],
+               "note": """This design is for buyers eBay's sold listings show buying shirts at our price right now:
+{audience}. In the last 30 days the designs that sold there at $22-25 plus postage were PICTURE-FIRST: the cat, the
+Bigfoot or the dog IS the design, drawn big and detailed in a vintage / retro look, with a short slogan (2-5 words)
+or a caption saying who it's for. Do that: one great drawing of the subject the buyer loves, doing something funny or
+just looking great, and a short warm-funny line. For this design drop the edgy online voice: these buyers are mostly
+30-60, buy for themselves or as a gift, and search by what they love. No swearing, nothing crude. Title and tags lead
+with what they type into search (e.g. "Funny Cat Shirt, Retro Vintage Cat Lover Gift", "Bigfoot Shirt, Funny
+Sasquatch Tee", "German Shepherd Mom Shirt"), then the slogan. If the Trend Scout's picks have a viral moment that
+fits this buyer, riff on it; otherwise ignore the picks. {year} is the year, if a design needs it."""},
 }
+# the buyers the Trend Scout looks for viral ideas for (each once, in the seller line's order)
+SELLER_BUYERS = list(dict.fromkeys(a.split(" (")[0] for a in LINES["seller"]["audiences"]))
 # Shirts from our viral "what if" videos (2026-11-03, user: "for each different topic could we make a shirt"):
 # one design per posted video topic, on top of the rest, free channels only (Etsy charges per listing).
 # Never the real people in a video (no names, faces or likenesses): only the idea, the non-human side, the matchup.
@@ -329,6 +362,9 @@ DEFAULTS = {"enabled": True, "designs_per_day": 1, "time": "06:00",  # live befo
             "ebay_rotate": False,
             # every daily design riffs on a design that sold, not one in two (2026-11-06, user: focus on what sold)
             "winner_focus": True,
+            # the line a daily design that isn't a spin-off is made in (2026-12-10: "seller", the buyers eBay's sold
+            # listings show buying at our price; "" = the plain meme-voice design)
+            "daily_line": "seller",
             # eBay "Free shipping" (2026-11-16): prices carry Printify's US postage. Turn on only together with free
             # shipping in Printify's eBay settings, or buyers pay postage twice
             "ebay_free_shipping": False,
@@ -1191,7 +1227,8 @@ class Shop:
             if found:
                 st["trends"] = cached
         nb = shop_agents.load(self.nb_path)
-        text = shop_agents.scout(nb, cached.get("text", ""), getattr(self.c, "ask", None), today, self.clock)
+        text = shop_agents.scout(nb, cached.get("text", ""), getattr(self.c, "ask", None), today, self.clock,
+                                 buyers=", ".join(SELLER_BUYERS))
         shop_agents.save(nb, self.nb_path)
         return text
 
@@ -1936,8 +1973,8 @@ class ShopService:
                     queued = 0
                 elif queued:
                     style = st.get("make_style")
-                    shop.make_design(only=st.get("make_only"), style=style,
-                                     season="christmas" if style else None)    # every line is a Christmas line
+                    shop.make_design(only=st.get("make_only"), style=style,   # the gift lines are Christmas lines
+                                     season="christmas" if style and style != "seller" else None)
                 elif line_q and not (holiday or daily):
                     st["line_queue"] = line_q[1:]          # dropped first, so a failing one can't loop forever
                     save_state(st, shop.state_path)
@@ -1963,7 +2000,9 @@ class ShopService:
                     if parent and parent.get("season") and not season_running(parent["season"], now.date()):
                         win = None                         # no Christmas spin-offs once Christmas orders have closed
                     made = int(st.get("spinoffs_made") or 0)
-                    shop.make_design(spinoff=win, variant=bool(win) and cfg["winner_variants"] and made % 2 == 0)
+                    line = cfg.get("daily_line") if cfg.get("daily_line") in LINES else None
+                    shop.make_design(spinoff=win, variant=bool(win) and cfg["winner_variants"] and made % 2 == 0,
+                                     style=None if win else line)
                     st = load_state(shop.state_path)
                     st["last_was_spinoff"] = bool(win)
                     if win:

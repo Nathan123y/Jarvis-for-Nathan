@@ -28,9 +28,11 @@ MAX_LESSONS = 12
 SPINOFFS_PER_WIN = 2
 FEED_MAX = 80
 
-SCOUT_PROMPT = """You are the Trend Scout for a print-on-demand shop that sells edgy, meme-literate T-shirts, mugs and stickers to people
-aged 16-35 who live online. Below is what is going viral TODAY. Pick the 5 funniest phrases, memes, catchphrases or slang terms that
-would make a stranger laugh on a shirt.
+SCOUT_PROMPT = """You are the Trend Scout for a print-on-demand shop that sells funny T-shirts, hoodies and mugs. A viral thing is only
+worth a shirt if someone who BUYS shirts would wear it. eBay's sold listings show who buys at our price right now:
+{buyers}. Below is what is going viral TODAY. Pick the 5 viral memes, moments, phrases or running jokes that one of those buyers would
+wear or give (a viral cat clip for cat lovers, a cryptid meme for Bigfoot fans, a garage joke for mechanics), and say which buyer each
+is for. A meme only people who live online would get is no use to us; if fewer than 5 fit a buyer, pick fewer.
 
 Skip: news, politics, sports, anything about a real person (celebrities, streamers, athletes, people from viral clips), song lyrics or
 titles, brands, TV/movies/games, and anything sexual, hateful or about tragedies.
@@ -41,8 +43,9 @@ Your own notes from earlier days (what has worked and what hasn't):
 Today's feeds:
 {feeds}
 
-Reply with JSON only: {{"picks": [{{"phrase": "the phrase or meme", "where": "which feed", "why": "why it's funny and who buys it",
-"angle": "a shirt joke idea that riffs on it"}}]}}"""
+Reply with JSON only: {{"picks": [{{"phrase": "the phrase or meme", "where": "which feed", "buyer": "which of the buyers above",
+"why": "why that buyer would wear it", "angle": "a shirt joke idea that riffs on it"}}]}}"""
+SCOUT_BUYERS = "people who buy shirts about what they love (pets, hobbies, jobs, family)"
 
 ANALYST_PROMPT = """You are the Analyst for a small automated print-on-demand shop (edgy meme T-shirts, mugs and stickers on Etsy and
 eBay). Each evening you rewrite your own notebook so tomorrow's Trend Scout and Designer do better.
@@ -114,17 +117,19 @@ def lessons_text(nb: dict) -> str:
 
 # ── Trend Scout ────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 def scout(nb: dict, feeds: str, ask: Optional[Callable[[str], Optional[dict]]], day: str,
-          clock: Callable[[], float] = time.time) -> str:
-    """Today's picks as text for the Designer (cached per day in the notebook); the raw feeds if the Scout can't think today."""
+          clock: Callable[[], float] = time.time, buyers: str = "") -> str:
+    """Today's picks as text for the Designer (cached per day in the notebook); the raw feeds if the Scout can't think today.
+    buyers: who's buying shirts at our price (shop.SELLER_BUYERS); each pick is a viral thing one of them would wear."""
     if nb["picks"].get("day") == day and nb["picks"].get("text"):
         return nb["picks"]["text"]
     picks = []
     if ask and feeds:
-        out = ask(SCOUT_PROMPT.format(lessons=lessons_text(nb), feeds=feeds[:9000]))
+        out = ask(SCOUT_PROMPT.format(buyers=buyers or SCOUT_BUYERS, lessons=lessons_text(nb), feeds=feeds[:9000]))
         picks = [p for p in (out or {}).get("picks") or [] if isinstance(p, dict) and p.get("phrase")][:5]
     if picks:
-        text = "The Trend Scout's picks for today (funniest viral phrases and memes, already filtered):\n" + "\n".join(
-            f"{i + 1}. \"{p['phrase']}\" ({p.get('where', '?')}): {p.get('why', '')} Idea: {p.get('angle', '')}" for i, p in enumerate(picks))
+        text = "The Trend Scout's picks for today (viral things a buying customer would wear, already filtered):\n" + "\n".join(
+            f"{i + 1}. \"{p['phrase']}\" ({p.get('where', '?')}" + (f", for {p['buyer']}" if p.get("buyer") else "") +
+            f"): {p.get('why', '')} Idea: {p.get('angle', '')}" for i, p in enumerate(picks))
         log(nb, "scout", "designer", "picked " + "; ".join(f"\"{p['phrase']}\"" for p in picks), clock)
     else:
         text = feeds
