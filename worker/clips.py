@@ -59,8 +59,11 @@ DEFAULTS = {"enabled": True,
             # Shorts' old slots, as the GTA channel is clips only. Hourly posting killed views in early November.
             # 12-07: the times follow the views. 5 PM clips hit (100+ views) 8 times in 10, noon / 3 PM / 9 PM and
             # after-midnight clips about 1 in 20, so the noon and 9 PM clips moved to follow the 5 PM one
-            # (`python3 -m worker.yt_stats hours` shows the count per hour)
-            "times": "17:00,18:00,19:00",
+            # (`python3 -m worker.yt_stats hours` shows the count per hour).
+            # 12-10: the 6 and 7 PM clips got 0-2 views all six times: the channel gets one hit a day and an evening
+            # clip after the 5 PM one never is it. The two others moved far from 5 PM, to the hours with the next
+            # best record (early morning, late night), as a test
+            "times": "06:00,17:00,22:00",
             # the time that works best gets the best clip: until it has gone out today, any other post leaves the
             # top-ranked waiting clip alone ("" = no holding back)
             "best_time": "17:00",
@@ -68,7 +71,7 @@ DEFAULTS = {"enabled": True,
             "tiktok": True,                 # off = the clip skips TikTok (set off 11-15: the account's views were at zero)
             # a moment caught on a live stream doesn't wait for the next time above: it's cut and posted as soon as
             # it's in (user, 11-16: "right away clip it"), but spaced out and capped so the account isn't flooded
-            "live_now": True,
+            "live_now": True,               # (not while schedule_ahead is on: the moments wait for the morning batch)
             "live_gap_min": 30,
             "live_max_day": 12,
             "stale_h": 48,                  # clips waiting longer than this are set aside, not posted
@@ -76,6 +79,12 @@ DEFAULTS = {"enabled": True,
             # videos"): a set time missed (the Mac asleep, Gemini down) is made up later that day, one clip per time,
             # never two posts closer than min_gap_min; a failed upload is tried again before the clip is given up
             "catch_up_h": 12,
+            # the day's clips are made in one batch at batch_time, while nobody is at the Mac, and uploaded as private
+            # with YouTube's schedule set for their times (user, 12-10: "schedule videos... instead of posting one by
+            # one and lagging my computer"; worker/yt_schedule.py). A time the batch couldn't fill is posted at its
+            # time as before. False = every clip made and posted at its time
+            "schedule_ahead": True,
+            "batch_time": "05:00",
             "min_gap_min": 40,
             "upload_tries": 3,
             "retry_min": 10,
@@ -592,9 +601,10 @@ def spaced_ok(cfg: dict, st: dict, now: datetime) -> bool:
 
 
 def live_ok(cfg: dict, st: dict, now: datetime) -> bool:
-    """May a live moment be posted right now, outside the set times? Not too soon after the last, not too many a day."""
+    """May a live moment be posted right now, outside the set times? Not too soon after the last, not too many a day,
+    and never while the day's clips are scheduled ahead (the moment goes in the next batch, first in line)."""
     sent = (st.get("live_posts") or {}).get(now.date().isoformat(), [])
-    return (bool(cfg.get("live_now")) and len(sent) < int(cfg["live_max_day"])
+    return (bool(cfg.get("live_now")) and not cfg.get("schedule_ahead") and len(sent) < int(cfg["live_max_day"])
             and (not sent or now.timestamp() - max(sent) >= float(cfg["live_gap_min"]) * 60))
 
 
@@ -623,6 +633,11 @@ class ClipService:
                 self.run_once()
             except Exception as exc:
                 self.log(f"clips: pass failed: {exc!r}")
+            try:                                            # the scheduled uploads' next step (the tips' too)
+                from worker import yt_schedule
+                yt_schedule.publish_held(self.log, STATE.with_name(yt_schedule.HELD_NAME))
+            except Exception as exc:
+                self.log(f"clips: the scheduled uploads' pass failed: {exc!r}")
 
     def run_once(self, now: Optional[datetime] = None) -> str:
         cfg = settings()
@@ -643,10 +658,14 @@ class ClipService:
                     return ""
                 else:
                     return self._send(pending["rec"], cfg, now, pending.get("day"), pending.get("slot"),
-                                      bool(pending.get("live")), int(pending.get("tries") or 0))
+                                      bool(pending.get("live")), int(pending.get("tries") or 0), pending.get("at"))
             done = st["slots"].get(today, [])
             due = wv.due_slots(cfg["times"], done, now, late_ok_h=float(cfg.get("catch_up_h") or 2))
-            if not spaced_ok(cfg, st, now):
+            plan = None                                     # the morning batch: a later time, made now and scheduled
+            if not due and cfg.get("schedule_ahead") and now.timestamp() >= float(st.get("plan_after") or 0):
+                from worker import yt_schedule
+                plan = yt_schedule.plan_slot(cfg["times"], done, now, cfg.get("batch_time"), first=cfg.get("best_time"))
+            if not plan and not spaced_ok(cfg, st, now):
                 return ""
             waiting = []
             for f in inbox():                               # a GTA moment is old news after two days: set it aside
@@ -654,8 +673,8 @@ class ClipService:
                     self._set_aside(f, "too old to post")
                 else:
                     waiting.append(f)
-            waiting = ranked(waiting, streamer_scores(), holding_best(cfg, done, due, now))
-            if not due:
+            waiting = ranked(waiting, streamer_scores(), holding_best(cfg, done, due + ([plan] if plan else []), now))
+            if not due and not plan:
                 waiting = [f for f in waiting if " live-" in f.name] if live_ok(cfg, st, now) else []
                 if not waiting:
                     return ""
@@ -685,22 +704,36 @@ class ClipService:
             wv.save_state(st, STATE)
             # one clip fills one time (several due after a gap are made up one by one, min_gap_min apart); a live
             # moment posted between the times fills none
+            if plan:
+                from worker import yt_schedule
+                return self._send(rec, cfg, now, today, plan, False, 0, yt_schedule.slot_time(now, plan).timestamp())
             return self._send(rec, cfg, now, today, due[0] if due else None, not due and " live-" in src.name, 0)
         finally:
             self._busy.release()
 
     def _send(self, rec: dict, cfg: dict, now: datetime, day: Optional[str], slot: Optional[str], live: bool,
-              tries: int) -> str:
+              tries: int, at: Optional[float] = None) -> str:
         """Upload a made clip. A failed upload keeps the video and its time open and is tried again in retry_min
-        minutes (upload_tries in all); only then is the clip given up and its time counted as used."""
+        minutes (upload_tries in all); only then is the clip given up and its time counted as used.
+        at = the morning batch's clip: uploaded private and scheduled for that time; if it can't be uploaded at all
+        its time stays open (another clip is tried an hour later, or it's posted at its time the old way)."""
         last = tries + 1 >= int(cfg.get("upload_tries") or 1)
-        out = self.deliver(rec, cfg, last_try=last)
+        out = self.deliver(rec, cfg, last_try=last, publish_at=datetime.fromtimestamp(at) if at else None)
         st = wv.load_state(STATE)
         if out == "retry":
-            st["pending"] = {"rec": rec, "tries": tries + 1, "day": day, "slot": slot, "live": live,
+            st["pending"] = {"rec": rec, "tries": tries + 1, "day": day, "slot": slot, "live": live, "at": at,
                              "next": now.timestamp() + float(cfg.get("retry_min") or 10) * 60}
             self.log(f"clips: upload try {tries + 1} of {cfg.get('upload_tries')} failed; trying again in "
                      f"{cfg.get('retry_min')} minutes")
+        elif at and out != "posted":
+            st.pop("pending", None)
+            st["plan_after"] = now.timestamp() + 3600         # the times themselves still post the old way meanwhile
+            self.log(f"clips: the {slot} clip couldn't be scheduled ({out}); the time stays open, the batch goes on in an hour")
+        elif at:
+            st.pop("pending", None)
+            days = dict(st.get("slots") or {})
+            days[day] = (days.get(day) or []) + [slot]
+            st["slots"] = {max(days): days[max(days)]}
         else:
             st.pop("pending", None)
             for key, item, on in (("slots", slot, bool(slot)), ("live_posts", now.timestamp(), live)):
@@ -737,9 +770,10 @@ class ClipService:
             self.log(f"clips: couldn't move {src.name} aside: {exc}")
         self.log(f"clips: skipped {src.name}: {why}")
 
-    def deliver(self, rec: dict, cfg: dict, last_try: bool = True) -> str:
+    def deliver(self, rec: dict, cfg: dict, last_try: bool = True, publish_at: Optional[datetime] = None) -> str:
         """Post a made clip everywhere it goes. "retry" (nothing texted, nothing moved) when only YouTube is on, its
-        upload failed and this wasn't the last try."""
+        upload failed and this wasn't the last try. publish_at = YouTube only, uploaded private and scheduled for
+        that time (worker/yt_schedule.py); no text then, the morning note lists the day's videos."""
         pcfg = post_settings(cfg)
         tt = self._poster._deliver_tiktok(rec, pcfg) if cfg.get("tiktok", True) else "off"
         ig = self._poster.post_instagram(rec, pcfg) if pcfg["post"] and pcfg.get("instagram") else "off"
@@ -749,10 +783,17 @@ class ClipService:
                 from worker import guides
                 tags = [t.lstrip("#") for t in re.findall(r"#\w+", rec["caption"])]
                 link = guides.youtube_upload(dict(rec, title=rec["title"][:95], tags=tags,
-                                                  description=youtube_description(rec["caption"], cfg)), guides.settings(), self.log)
+                                                  description=youtube_description(rec["caption"], cfg)), guides.settings(), self.log,
+                                             publish_at=publish_at)
                 rec["youtube"] = link
                 yt = "posted"
-                self.log(f"clips: YouTube Short: {link}")
+                if publish_at:
+                    from worker import yt_schedule
+                    rec["at"] = publish_at.timestamp()          # when it goes public: the checker and yt_stats go by it
+                    yt_schedule.hold(link, rec["title"], "clip", rec["at"], STATE.with_name(yt_schedule.HELD_NAME))
+                    self.log(f"clips: YouTube Short up as private, to go public at {publish_at:%I:%M %p}: {link}")
+                else:
+                    self.log(f"clips: YouTube Short: {link}")
             except Exception as exc:
                 yt = "failed"
                 rec.setdefault("_why", {})["youtube"] = str(exc)[:110]
@@ -761,8 +802,11 @@ class ClipService:
                     last_try = True
         if yt == "failed" and not last_try and tt == "off" and ig == "off":
             return "retry"
-        self._mark(rec, posted=tt == "posted", ig_posted=ig == "posted", youtube=rec.get("youtube", ""))
-        if pcfg["post"] and not cfg.get("tiktok", True):        # YouTube (and Instagram if it's on): its own short text
+        self._mark(rec, posted=tt == "posted", ig_posted=ig == "posted", youtube=rec.get("youtube", ""),
+                   **({"at": rec["at"]} if rec.get("at") else {}))
+        if publish_at and yt == "posted":
+            pass                                                # scheduled: the morning note covers it
+        elif pcfg["post"] and not cfg.get("tiktok", True):      # YouTube (and Instagram if it's on): its own short text
             try:
                 from core import phone_alerts
                 why = rec.get("_why", {})

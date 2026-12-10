@@ -143,7 +143,8 @@ class ShortTests(unittest.TestCase):
 class SlotTests(unittest.TestCase):
     def test_nothing_before_the_start_then_each_kind_at_its_times(self):
         with tempfile.TemporaryDirectory() as d:
-            cfg = dict(g.DEFAULTS, start_date="2026-11-13", time="16:00", short_times="12:00,19:30", tip_times="")
+            cfg = dict(g.DEFAULTS, start_date="2026-11-13", time="16:00", short_times="12:00,19:30", tip_times="",
+                       schedule_ahead=False)
             made = []
 
             def fake(topic, cfg, log, kind="guide"):
@@ -163,7 +164,7 @@ class SlotTests(unittest.TestCase):
 
     def test_a_busy_day_waits_then_gives_the_slot_up(self):
         with tempfile.TemporaryDirectory() as d:
-            cfg = dict(g.DEFAULTS, start_date="2026-11-13", time="16:00", short_times="")
+            cfg = dict(g.DEFAULTS, start_date="2026-11-13", time="16:00", short_times="", schedule_ahead=False)
             with patch.object(g, "STATE", Path(d) / "guides.json"), patch.object(g, "settings", lambda: cfg), \
                     patch.object(g, "make", side_effect=g.Busy("no voice")):
                 svc = g.GuideService(log=lambda m: None)

@@ -82,6 +82,11 @@ DEFAULTS = {"enabled": True,
             "minutes_prelaunch": 4,                     # before launch there are only a few minutes of official footage
             "channel_id": "UCpdCqccEXBYmMkSq-xbD3Sg",   # the ONLY channel Jarvis may upload to
             "visibility": "public",
+            # the day's tip Shorts are made in one morning batch and scheduled on YouTube for their times instead of
+            # being made and posted one by one through the day (user, 12-10: posting one by one lags the Mac);
+            # worker/yt_schedule.py sets the schedules. False = made and posted at each time, as before
+            "schedule_ahead": True,
+            "batch_time": "05:00",
             "claude_effort": "medium",
             "sources": 2,                               # new gameplay videos added to the footage library per day (after launch)
             "footage_search": "{game} gameplay no commentary"}
@@ -1165,6 +1170,11 @@ class StillChecking(RuntimeError):
     """YouTube hadn't finished checking the video, so it is saved as private (not public)."""
 
 
+class PrivateNoLink(StillChecking):
+    """Uploaded as private to be scheduled, but Studio never showed its link, so it can't be scheduled. It is on the
+    channel: another upload would double it."""
+
+
 def _publish(pg, button: str, log: Callable = print, wait_min: float = 25) -> None:
     """Presses Publish/Save. While YouTube answers "We're still checking your content" (new on 11-14; pressing on
     risks a strike, and leaving it there saved every video as PRIVATE), goes back and tries again until the
@@ -1234,21 +1244,25 @@ def _video_link(pg, timeout: float = 8000) -> str:
         return ""
 
 
-def youtube_upload(rec: dict, cfg: Optional[dict] = None, log: Callable = print, dry_run: bool = False) -> str:
-    """Uploads through YouTube Studio. Returns the video's link (or a dry-run note); raises on failure (screenshot kept)."""
+def youtube_upload(rec: dict, cfg: Optional[dict] = None, log: Callable = print, dry_run: bool = False,
+                   publish_at: Optional[datetime] = None) -> str:
+    """Uploads through YouTube Studio. Returns the video's link (or a dry-run note); raises on failure (screenshot kept).
+    publish_at = it goes up PRIVATE, to be scheduled for that time (worker/yt_schedule.py); the post counts toward
+    that time's day and gap, not now's."""
     from playwright.sync_api import sync_playwright
     cfg = cfg or settings()
     want = str(cfg["channel_id"]).strip()
     from worker import social_gate as gate
+    when = publish_at.timestamp() if publish_at else None
     if not dry_run:
-        gate.check("youtube", "gta", rec.get("path"))   # cap, gap, duplicate, frozen: raises Blocked
+        gate.check("youtube", "gta", rec.get("path"), at=when)   # cap, gap, duplicate, frozen: raises Blocked
     if cfg.get("youtube_api") and not dry_run:          # the official API (on once Google's audit lets it go public)
         from worker import youtube_api
         if youtube_api.connected():
             link = youtube_api.upload(rec["path"], rec["title"], rec.get("description") or "", list(rec.get("tags") or []),
-                                      want, privacy=str(cfg.get("visibility") or "public"),
+                                      want, privacy="private" if publish_at else str(cfg.get("visibility") or "public"),
                                       short=rec.get("kind") != "guide", log=log)
-            gate.record("youtube", rec.get("path"))
+            gate.record("youtube", rec.get("path"), now=when)
             return link
     with wv.BROWSER, sync_playwright() as p:
         ctx = _context(p, visible=False)
@@ -1301,7 +1315,7 @@ def youtube_upload(rec: dict, cfg: Optional[dict] = None, log: Callable = print,
             for _ in range(3):                                  # details -> video elements -> checks -> visibility
                 pg.locator("#next-button").first.click(timeout=30000)
                 pg.wait_for_timeout(2500)
-            vis = str(cfg["visibility"]).upper()
+            vis = "PRIVATE" if publish_at else str(cfg["visibility"]).upper()
             pg.locator(f"tp-yt-paper-radio-button[name='{vis}']").first.click(timeout=30000)
             link = _video_link(pg)
             end = time.time() + 3600                            # wait for the file itself to finish uploading
@@ -1316,10 +1330,16 @@ def youtube_upload(rec: dict, cfg: Optional[dict] = None, log: Callable = print,
             if dry_run:
                 pg.screenshot(path=str(shot))
                 return f"dry run: ready to publish as {vis.lower()} on channel {want} ({link or 'no link yet'}; screenshot {shot})"
-            _publish(pg, "#done-button", log)
+            try:
+                _publish(pg, "#done-button", log)
+            except StillChecking:
+                if not (publish_at and link):               # private until its time anyway: it's scheduled once the
+                    raise                                   # checks are done
             link = link or _video_link(pg, 5000)                # the "Video published" box shows it too
             pg.screenshot(path=str(shot))
-            gate.record("youtube", rec.get("path"))
+            gate.record("youtube", rec.get("path"), now=when)
+            if publish_at and not link:
+                raise PrivateNoLink("uploaded as private, but Studio never showed its link, so it can't be scheduled")
             return link or "posted"
         except Exception:
             try:
@@ -1327,6 +1347,71 @@ def youtube_upload(rec: dict, cfg: Optional[dict] = None, log: Callable = print,
             except Exception:
                 pass
             gate.on_failure(pg, "youtube", log)    # a security page freezes the account
+            raise
+        finally:
+            ctx.close()
+
+
+def _plain(t: str) -> str:
+    return " ".join(str(t or "").replace("\u202f", " ").replace("\xa0", " ").split())    # Studio writes "5:00\u202fPM"
+
+
+def youtube_schedule(video_id: str, at: datetime, cfg: Optional[dict] = None, log: Callable = print) -> str:
+    """Sets an uploaded private video to go public at `at` (the Mac's local time) in YouTube Studio. The date and
+    time fields are read back before saving and the visibility after; raises if either is off (nothing saved).
+    Returns what Studio shows for the visibility. The steps are the Roblox channel's (ragdoll-launch
+    tools/promo/yt_upload.py schedule(), in use since 12-03)."""
+    from playwright.sync_api import sync_playwright
+    day, clock = f"{at:%b} {at.day}, {at.year}", at.strftime("%I:%M %p").lstrip("0")    # "Dec 10, 2026", "5:00 PM"
+    with wv.BROWSER, sync_playwright() as p:
+        ctx = _context(p, visible=False)
+        pg = ctx.pages[0] if ctx.pages else ctx.new_page()
+        shot = WORK / f"youtube-schedule-{int(time.time())}.png"
+        url = f"https://studio.youtube.com/video/{video_id}/edit"
+        try:
+            if not logged_in(ctx):
+                raise wv.NotLoggedIn("YouTube isn't logged in (run: python3 -m worker.guides login)")
+            pg.goto(url, wait_until="domcontentloaded", timeout=60000)
+            vis = pg.locator("ytcp-video-metadata-visibility").first
+            vis.wait_for(state="visible", timeout=60000)
+            pg.wait_for_timeout(2500)
+            vis.click(timeout=20000)
+            pg.wait_for_timeout(1500)
+            pg.locator("#second-container-expand-button").first.click(timeout=10000)    # "Schedule"
+            pg.wait_for_timeout(1200)
+            pg.locator("#datepicker-trigger").first.click(timeout=10000)
+            pg.wait_for_timeout(1200)
+            box = pg.locator("ytcp-date-picker input:visible, tp-yt-iron-dropdown input:visible").first
+            box.fill(day)
+            box.press("Enter")
+            pg.wait_for_timeout(1200)
+            clock_box = pg.locator("ytcp-datetime-picker #textbox input").first
+            clock_box.click()
+            clock_box.fill(clock)
+            clock_box.press("Enter")
+            pg.wait_for_timeout(1200)
+            got_day, got_clock = _plain(pg.locator("#datepicker-trigger").first.inner_text()), _plain(clock_box.input_value())
+            pg.screenshot(path=str(shot))                   # the dialog with the date and time in it
+            if got_day != day or got_clock != clock:
+                raise RuntimeError(f"the schedule fields read {got_day!r} {got_clock!r}, not {day!r} {clock!r}; nothing saved")
+            pg.locator("#save-button, ytcp-button#save-button").last.click(timeout=20000)   # the dialog's Done
+            pg.wait_for_timeout(2500)
+            _publish(pg, "#save", log, wait_min=3)          # the page's Save ("still checking" waits, never forces)
+            pg.goto(url, wait_until="domcontentloaded", timeout=60000)
+            vis = pg.locator("ytcp-video-metadata-visibility").first
+            vis.wait_for(state="visible", timeout=60000)
+            pg.wait_for_timeout(2500)
+            shown = _plain(vis.inner_text(timeout=20000))
+            if "schedul" not in shown.lower():
+                raise RuntimeError(f"the visibility reads {shown!r} after saving the schedule")
+            return shown
+        except Exception:
+            try:
+                pg.screenshot(path=str(shot))
+            except Exception:
+                pass
+            from worker import social_gate as gate
+            gate.on_failure(pg, "youtube", log)
             raise
         finally:
             ctx.close()
@@ -1492,6 +1577,11 @@ class GuideService:
                 self.run_once()
             except Exception as exc:
                 self.log(f"guides: pass failed: {exc!r}")
+            try:                                                # the scheduled uploads' next step (clips' too)
+                from worker import yt_schedule
+                yt_schedule.publish_held(self.log, STATE.with_name(yt_schedule.HELD_NAME))
+            except Exception as exc:
+                self.log(f"guides: the scheduled uploads' pass failed: {exc!r}")
 
     def run_once(self, now: Optional[datetime] = None) -> str:
         cfg = settings()
@@ -1515,6 +1605,14 @@ class GuideService:
                 due = wv.due_slots(cfg[times_key], done, now, late_ok_h=6 if kind == "guide" else 3)
                 if due:
                     return self._produce(kind, slots_key, today, done + due, cfg)
+            if cfg.get("schedule_ahead"):                       # the morning batch: the day's later times, scheduled
+                from worker import yt_schedule
+                for kind, times_key, slots_key in KINDS:
+                    done = (st.get(slots_key) or {}).get(today, [])
+                    slot = yt_schedule.plan_slot(cfg[times_key], done, now, cfg.get("batch_time"))
+                    if slot:
+                        return self._produce(kind, slots_key, today, done + [slot], cfg,
+                                             at=yt_schedule.slot_time(now, slot).timestamp())
             if cfg.get("tip_times"):                            # idle: keep tip moments waiting
                 try:
                     from worker import tips
@@ -1525,7 +1623,9 @@ class GuideService:
         finally:
             self._busy.release()
 
-    def _produce(self, kind: str, slots_key: str, today: str, done: list, cfg: dict) -> str:
+    def _produce(self, kind: str, slots_key: str, today: str, done: list, cfg: dict, at: Optional[float] = None) -> str:
+        """Make the video for the time(s) just added to `done` and post it. at = it's the morning batch's: scheduled
+        for that time (a timestamp) instead of posted now."""
         st = wv.load_state(STATE)
         queue_key = "topic_queue" if kind == "guide" else "short_queue"
         topic = "" if kind == "tip" else (st.get(queue_key) or [""])[0]       # tips start from footage, not a topic
@@ -1534,7 +1634,7 @@ class GuideService:
             st[slots_key] = {today: done}
             wv.save_state(st, STATE)
             self.log(f"guides: posting the tip made earlier that never uploaded: \"{back['title'][:60]}\"")
-            return self.deliver(back, cfg)
+            return self.deliver(back, cfg, at=at)
         try:
             if kind == "tip":
                 from worker import tips
@@ -1544,7 +1644,10 @@ class GuideService:
         except Busy as exc:
             st = wv.load_state(STATE)
             st["tries"] = st.get("tries", 0) + 1
-            if st["tries"] >= self.MAX_TRIES:
+            if at:                                              # the batch has hours: its time stays open, tried again
+                st["tries"], st["busy_until"] = 0, time.time() + 30 * 60    # later (at its time the old way if need be)
+                self.log(f"guides: {exc}; the morning batch tries the {kind} again in 30 minutes")
+            elif st["tries"] >= self.MAX_TRIES:
                 st["tries"], st[slots_key] = 0, {today: done}
                 self.log(f"guides: {exc}; gave up on this {kind}")
             else:
@@ -1565,7 +1668,7 @@ class GuideService:
             st[queue_key] = (st.get(queue_key) or [])[1:]
         st["videos"] = (st["videos"] + [rec])[-300:]
         wv.save_state(st, STATE)
-        return self.deliver(rec, cfg)
+        return self.deliver(rec, cfg, at=at)
 
     def retry(self, pend: dict, cfg: dict) -> str:
         """Another go at the upload of a Short whose upload failed (a busy Mac, the post gap, a stuck dialog)."""
@@ -1576,9 +1679,11 @@ class GuideService:
         if not Path(rec["path"]).exists():
             return "gone"
         self.log(f"guides: trying the upload of \"{rec['title'][:60]}\" again (try {pend['tries'] + 1})")
-        return self.deliver(rec, cfg, tries=pend["tries"] + 1)
+        return self.deliver(rec, cfg, tries=pend["tries"] + 1, at=pend.get("at"))
 
-    def deliver(self, rec: dict, cfg: dict, tries: int = 1) -> str:
+    def deliver(self, rec: dict, cfg: dict, tries: int = 1, at: Optional[float] = None) -> str:
+        """Post a made video. at = upload it private and have it scheduled for that time (worker/yt_schedule.py);
+        no text then, the morning note lists the day's videos."""
         from core import phone_alerts
         short = rec.get("kind") in ("short", "tip")
         if not cfg["post"]:
@@ -1586,7 +1691,12 @@ class GuideService:
             return "off"
         lines, ok, held = [], True, False
         try:
-            link = youtube_upload(rec, cfg, self.log)
+            link = youtube_upload(rec, cfg, self.log, publish_at=datetime.fromtimestamp(at) if at else None)
+            if at:
+                from worker import yt_schedule
+                yt_schedule.hold(link, rec["title"], rec.get("kind") or "video", at, STATE.with_name(yt_schedule.HELD_NAME))
+                self.log(f"guides: \"{rec['title'][:60]}\" is up as private, to go public at "
+                         f"{datetime.fromtimestamp(at):%I:%M %p}: {link}")
             lines.append(f"YouTube: ✅ {link}")
         except Exception as exc:
             self.log(f"guides: YouTube upload failed: {exc}")
@@ -1594,7 +1704,7 @@ class GuideService:
             lines.append(f"YouTube: ❌ {str(exc)[:110]}")
             if rec.get("kind") == "tip" and tries < RETRIES and not isinstance(exc, StillChecking):
                 st = wv.load_state(STATE)                       # StillChecking = it's on the channel already
-                st["pending"] = {"rec": rec, "tries": tries, "next": time.time() + RETRY_MIN * 60}
+                st["pending"] = {"rec": rec, "tries": tries, "next": time.time() + RETRY_MIN * 60, "at": at}
                 wv.save_state(st, STATE)
                 self.log(f"guides: will try the upload again in {RETRY_MIN} min")
                 return "waiting"
@@ -1614,6 +1724,8 @@ class GuideService:
         for v in st["videos"]:
             if v.get("path") == rec["path"]:
                 v.update(posted=bool(link), link=link)
+                if at and link:                                 # the time it goes public (the checker and the
+                    v["at"] = at                                # views-by-hour report go by it)
                 v.pop("_why", None)
                 if not link:                                    # waiting_tip reads these two
                     v["fails"] = int(v.get("fails") or 0) + 1
@@ -1621,10 +1733,11 @@ class GuideService:
         wv.save_state(st, STATE)
         self.log(f"guides: {rec['title']}: " + "; ".join(lines))
         try:
-            length = f"{rec['seconds']} s" if short else f"{rec['seconds'] // 60} min"
-            what = {"tip": "tip short", "short": "short"}.get(rec.get("kind"), "video")
-            phone_alerts.send_text(f"🎮 GTA {what}: \"{rec['title']}\" ({length})\n" + "\n".join(lines)
-                                   + ("" if ok else f"\nThe file is kept: {rec['path']}"))
+            if not (at and link):                               # scheduled: the morning note covers it
+                length = f"{rec['seconds']} s" if short else f"{rec['seconds'] // 60} min"
+                what = {"tip": "tip short", "short": "short"}.get(rec.get("kind"), "video")
+                phone_alerts.send_text(f"🎮 GTA {what}: \"{rec['title']}\" ({length})\n" + "\n".join(lines)
+                                       + ("" if ok else f"\nThe file is kept: {rec['path']}"))
         except Exception as exc:
             self.log(f"guides: couldn't text the post note: {exc}")
         if ok:
