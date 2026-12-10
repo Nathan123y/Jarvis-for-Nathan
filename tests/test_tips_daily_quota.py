@@ -66,6 +66,14 @@ class DailyQuotaTests(unittest.TestCase):
         self.assertEqual([(s["start"], s["end"]) for s in d["shots"]][:3], [(0, 6), (6, 12), (12, 18)])
 
 
+class ReachTests(unittest.TestCase):
+    def test_windows_stop_where_gemini_stops_reading_a_youtube_video(self):   # a 34-hour walkthrough
+        w = tips.windows(122690, 20)
+        self.assertEqual(w[-1][1], 60000)
+        self.assertTrue(all(b <= 60000 for a, b in w))
+        self.assertEqual(tips.windows(3600, 20), [(0, 1200), (1200, 2400), (2400, 3600)])
+
+
 class ClockTimeTests(unittest.TestCase):
     def test_stretch_seconds_are_kept(self):
         times = [(0, 2.5), (2.5, 5.5), (5.5, 9), (40, 61)]

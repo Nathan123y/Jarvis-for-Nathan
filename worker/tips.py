@@ -120,8 +120,15 @@ def find_sources(game: dict, log: Callable = print) -> list[dict]:
     return sorted(found.values(), key=lambda e: -e["views"])
 
 
+# Gemini refuses (400 INVALID_ARGUMENT) any stretch of a YouTube video that ends past 60,000 s (16 h 40 min): found
+# 12-10 on a 34-hour walkthrough, where every pick from its second half failed and ended that tip attempt
+GEMINI_REACH_S = 60000
+
+
 def windows(duration: float, minutes: float) -> list[tuple[int, int]]:
-    """A video cut into windows Gemini watches one at a time (a short last piece joins the one before)."""
+    """A video cut into windows Gemini watches one at a time (a short last piece joins the one before), only as far
+    into it as Gemini can reach."""
+    duration = min(float(duration), GEMINI_REACH_S)
     step = int(minutes * 60)
     out = [(a, min(int(duration), a + step)) for a in range(0, int(duration), step)]
     if len(out) > 1 and out[-1][1] - out[-1][0] < 180:
