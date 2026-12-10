@@ -150,8 +150,29 @@ def answer(text: str, key: str):
     return raw
 
 
+class Unwatchable(RuntimeError):
+    """Gemini may never watch this video (age-restricted, private or removed): skip it, don't wait for it."""
+
+
+def _video_refused(exc: Exception) -> bool:
+    """A refusal about the video itself, not Gemini being busy: Gemini can't open age-restricted, private or deleted
+    YouTube videos (403 PERMISSION_DENIED / 404 NOT_FOUND). Ve2M5i_DSKI, age-restricted, came first in the source
+    list from 12-09 and every scout stopped on it, so no new tip moments were found."""
+    s = str(exc)
+    return ("403" in s and "PERMISSION_DENIED" in s) or ("404" in s and "NOT_FOUND" in s)
+
+
+def _gemini_answers(c) -> bool:
+    """A one-word text question, to tell a refused video from a refused key: True if Gemini answers it."""
+    try:
+        return bool((c.models.generate_content(model="gemini-3.5-flash-lite", contents="Reply with: ok").text or "").strip())
+    except Exception:
+        return False
+
+
 def watch(url: str, a: float, b: float, prompt: str, detail: bool = False, log: Callable = print):
-    """Gemini watches seconds a-b of a YouTube video by its link. The parsed JSON, or None if it couldn't."""
+    """Gemini watches seconds a-b of a YouTube video by its link. The parsed JSON, or None if it couldn't.
+    Raises Unwatchable when Gemini refuses the video itself (other videos still work)."""
     from core import gemini
     from google.genai import types
     c = gemini.client(timeout_ms=900000)
@@ -168,6 +189,10 @@ def watch(url: str, a: float, b: float, prompt: str, detail: bool = False, log: 
             log(f"tips: {model} gave no JSON for {url[-11:]}")
         except Exception as exc:
             log(f"tips: {model} couldn't watch {url[-11:]} ({str(exc)[:90]})")
+            if _video_refused(exc):
+                if _gemini_answers(c):                      # the key works, so it's this video: no other model will open it
+                    raise Unwatchable(f"Gemini can't open {url[-11:]} (age-restricted, private or removed)") from exc
+                return None                                 # the key itself is refused: nothing to blame the video for
             if "429" in str(exc):
                 time.sleep(guides.INDEX_WAIT_S)
             elif "503" in str(exc) or "UNAVAILABLE" in str(exc):    # overloaded: usually back within the minute
@@ -267,8 +292,15 @@ def scout(log: Callable = print, want: int = 1) -> int:
             continue
         w = random.choice(free)
         looks += 1
-        raw = watch(f"https://www.youtube.com/watch?v={src['id']}", w[0], w[1],
-                    SCOUT_PROMPT.format(game=game["game"]), log=log)
+        try:
+            raw = watch(f"https://www.youtube.com/watch?v={src['id']}", w[0], w[1],
+                        SCOUT_PROMPT.format(game=game["game"]), log=log)
+        except Unwatchable as exc:
+            st = load()
+            st["bad"].append(src["id"])
+            save(st)
+            log(f"tips: \"{src['title'][:50]}\" can't be watched ({exc}); skipped from now on")
+            continue
         if raw is None:
             break                                               # Gemini is out for now: try again later
         st = load()
@@ -601,6 +633,8 @@ def make(cfg: Optional[dict] = None, log: Callable = print, resume: Optional[Pat
             raise guides.Busy("no tip moment found yet (Gemini watched footage but nothing fit, or it's busy)")
         m = d = None
         for cand in list(st["moments"])[:TRY_MOMENTS]:      # a moment that can't be cut is dropped and the next is tried:
+            if cand["source"] in load()["bad"]:             # (its video was found unwatchable just now)
+                continue
             try:                                            # one bad moment used to cost the whole tip (12-06 19:32)
                 m, d = cand, detail(cand, log)
             except guides.Busy:
@@ -608,6 +642,11 @@ def make(cfg: Optional[dict] = None, log: Callable = print, resume: Optional[Pat
             except RuntimeError as exc:
                 m = None
                 log(f"tips: \"{str(cand.get('title') or cand['lesson'])[:50]}\" can't be cut ({exc}); trying the next moment")
+                if isinstance(exc, Unwatchable):            # its video went age-restricted or private: none of its moments
+                    st = load()                             # can be watched or downloaded any more
+                    st["bad"].append(cand["source"])
+                    st["moments"] = [x for x in st["moments"] if x["source"] != cand["source"]]
+                    save(st)
             st = load()
             st["moments"] = [x for x in st["moments"] if (x["source"], x["start"]) != (cand["source"], cand["start"])]
             st["used"] = (st["used"] + [{"lesson": cand["lesson"], "source": cand["source"], "start": cand["start"],
