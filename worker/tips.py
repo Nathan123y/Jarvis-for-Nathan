@@ -632,8 +632,9 @@ def make(cfg: Optional[dict] = None, log: Callable = print, resume: Optional[Pat
         if not st["moments"]:
             raise guides.Busy("no tip moment found yet (Gemini watched footage but nothing fit, or it's busy)")
         m = d = None
-        for cand in list(st["moments"])[:TRY_MOMENTS]:      # a moment that can't be cut is dropped and the next is tried:
-            if cand["source"] in load()["bad"]:             # (its video was found unwatchable just now)
+        gone = set()                                        # videos found unwatchable in this run (st["bad"] only stops
+        for cand in list(st["moments"])[:TRY_MOMENTS]:      # scouting a source: its waiting moments are still good)
+            if cand["source"] in gone:                      # a moment that can't be cut is dropped and the next is tried:
                 continue
             try:                                            # one bad moment used to cost the whole tip (12-06 19:32)
                 m, d = cand, detail(cand, log)
@@ -643,7 +644,8 @@ def make(cfg: Optional[dict] = None, log: Callable = print, resume: Optional[Pat
                 m = None
                 log(f"tips: \"{str(cand.get('title') or cand['lesson'])[:50]}\" can't be cut ({exc}); trying the next moment")
                 if isinstance(exc, Unwatchable):            # its video went age-restricted or private: none of its moments
-                    st = load()                             # can be watched or downloaded any more
+                    gone.add(cand["source"])                # can be watched or downloaded any more
+                    st = load()
                     st["bad"].append(cand["source"])
                     st["moments"] = [x for x in st["moments"] if x["source"] != cand["source"]]
                     save(st)
