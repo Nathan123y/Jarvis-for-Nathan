@@ -970,7 +970,7 @@ class SalesImportTests(unittest.TestCase):
             self.assertEqual(sales.import_csv(f, st, now=TUE_10AM)["imported"], 0)
             s = away.sales_summary(st.events())
             self.assertEqual((s["count"], s["gross"], s["fee"], s["net"]), (1, 249.0, None, None))
-            self.assertEqual(st.sync_state("sales")["state"], "ok")
+            self.assertEqual(st.sync_state("sales", now=TUE_10AM)["state"], "ok")    # on the import's own clock
             self.assertNotIn("a@x.test", json.dumps(st.events()))
             bad = Path(d) / "b.csv"
             bad.write_text("foo,bar\n1,2\n")
