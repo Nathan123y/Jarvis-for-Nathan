@@ -150,7 +150,7 @@ class TipBatchTests(unittest.TestCase):
                        schedule_ahead=True, batch_time="05:00")
             n = []
 
-            def make(cfg, log):
+            def make(cfg, log, resume=None):
                 n.append(1)
                 return {"kind": "tip", "path": f"{d}/{len(n)}.mp4", "title": f"tip {len(n)}", "seconds": 40, "made": 1.0}
             with patch.object(g, "STATE", Path(d) / "guides.json"), patch.object(g, "settings", lambda: cfg), \
