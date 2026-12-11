@@ -628,15 +628,19 @@ class Scout:
         st = wv.load_state(clips.STATE)
         st["live_heard"] = dict(list(heard.items())[-60:])
         wv.save_state(st, clips.STATE)
-        try:
-            got += self.taps_look(cfg, names, room - got, on_twitch)
+        try:                                                # a Kick/YouTube streamer gets the same room as on Twitch: an
+            got += self.taps_look(cfg, names, room - got if fixed else None, on_twitch,      # inbox full of a weaker
+                                  waiting=waiting, used=got)    # streamer's clips kept TypicalGamer's out all of 12-10's night
         except Exception as exc:
             self.log(f"scout: the Kick/YouTube live look failed: {exc!r}")
         return got
 
-    def taps_look(self, cfg: dict, names: list[str], room: int, skip: set = frozenset()) -> int:
+    def taps_look(self, cfg: dict, names: list[str], room: Optional[int], skip: set = frozenset(),
+                  waiting: Optional[list] = None, used: int = 0) -> int:
         """One look at the listed Kick and YouTube streamers: whoever is live in the game is recorded from now on
-        (up to `live_taps` at once), and what has been recorded since the last look is listened to for moments."""
+        (up to `live_taps` at once), and what has been recorded since the last look is listened to for moments.
+        room None = each streamer's own room (live_room: one who does better on our channel isn't kept out by an
+        inbox full of weaker clips); `used` = live moments this pass already took, `waiting` = the inbox's scores."""
         wanted = [("kick", ch, f"https://kick.com/{ch}") for ch in _list(cfg.get("kick"))] \
             + [("youtube", h.lstrip("@"), f"https://www.youtube.com/{h}/live") for h in _list(cfg.get("youtube"))]
         scores = clips.streamer_scores()                    # only `live_taps` streams are recorded at once: winners first
@@ -671,10 +675,18 @@ class Scout:
                     if f.name not in tap.levels:
                         tap.levels[f.name] = loudness(f)
                 who = info.get("uploader_id") if site == "kick" else ch
+                if room is None:
+                    if waiting is None:
+                        waiting = [float(scores.get(clips.source_for(f)[0].lower(), 0.0)) for f in clips.inbox(settle_s=0)]
+                    left = live_room(ch, scores, waiting, int(cfg["stock"])) - used - got
+                else:
+                    left = room - got
+                taken = 0
                 for ka, kb, off, length, at in tap_moments([f.name for f in files], tap.levels, tap.heard, int(cfg["live_per_look"])):
                     tap.heard = max(tap.heard, at)
-                    if got >= room:
+                    if taken >= left:
                         continue
+                    taken += 1
                     dest = clips.INBOX / f"@{who or ch} live-{site}{info.get('id') or ''}-{at}.mp4"
                     tap_cut(files[ka:kb + 1], off, length, dest)
                     write_note(dest, str(who or ch).lstrip("@"), site, url.removesuffix("/live"), info.get("title") or "")

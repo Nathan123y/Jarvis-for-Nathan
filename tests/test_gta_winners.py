@@ -247,6 +247,39 @@ class ScoutOrderTests(unittest.TestCase):
         self.assertEqual(clip_scout.live_room("win", scores, [-.2] * 36, 12), 0)         # the inbox is never past 3x stock
         self.assertEqual(clip_scout.live_room("win", scores, [.5] * 24, 12), 0)          # full of clips just as good
 
+    def _taps(self, waiting, room=None, used=0):
+        """One taps_look at a YouTube streamer who is live in the game, with two loud moments recorded."""
+        cfg = dict(clip_scout.DEFAULTS, kick="", youtube="@TypicalGamer", stock=12, live_per_look=2, live_taps=4)
+        sc = clip_scout.Scout.__new__(clip_scout.Scout)
+        sc.log, sc.taps = (lambda m: None), {}
+        tap = MagicMock(levels={}, heard=-1e9)
+        tap.alive.return_value = True
+        tap.pieces.return_value = [Path("a.ts"), Path("b.ts")]
+        sc.taps["youtube-TypicalGamer"] = tap
+        cut = []
+        with patch.object(clip_scout, "details", return_value={"live_status": "is_live", "title": "GTA 6 day 3", "id": "x"}), \
+                patch.object(clip_scout, "loudness", return_value=[0.0]), \
+                patch.object(clip_scout, "tap_moments", return_value=[(0, 1, 0, 20, 100), (0, 1, 5, 20, 400)]), \
+                patch.object(clip_scout, "tap_cut", side_effect=lambda files, off, length, dest: cut.append(dest)), \
+                patch.object(clip_scout, "write_note"), \
+                patch.object(clips, "streamer_scores", return_value={"typicalgamer": .21, "ludwig": .1}):
+            got = sc.taps_look(cfg, ["GTA 6"], room, waiting=waiting, used=used)
+        return got, cut
+
+    def test_a_youtube_winner_has_room_in_an_inbox_full_of_weaker_clips(self):
+        """12-10 night: 24 ludwig clips waited (stock 12 x 2), so TypicalGamer's 8 recorded hours gave nothing."""
+        got, cut = self._taps([.1] * 24)
+        self.assertEqual(got, 2)
+        self.assertEqual(len(cut), 2)
+
+    def test_a_youtube_streamer_still_stops_at_three_times_the_stock(self):
+        self.assertEqual(self._taps([.1] * 35)[0], 1)
+        self.assertEqual(self._taps([.1] * 36)[0], 0)
+        self.assertEqual(self._taps([.1] * 24, used=11)[0], 1)                     # Twitch took most of the room
+
+    def test_a_fixed_room_is_kept(self):
+        self.assertEqual(self._taps([], room=1)[0], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
