@@ -1485,6 +1485,7 @@ def youtube_edit(video_id: str, description: str = "", thumb: str = "", cfg: Opt
 
 # ── the daily slots ──────────────────────────────────────────────────────────
 KINDS = (("guide", "time", "slots"), ("short", "short_times", "short_slots"), ("tip", "tip_times", "tip_slots"))
+BATCH_TRIES = 3                                         # tries the morning batch gives one tip before its time is let go
 RETRY_MIN, RETRIES = 15, 3                              # a Short whose YouTube upload failed is tried again
 
 
@@ -1635,10 +1636,12 @@ class GuideService:
             wv.save_state(st, STATE)
             self.log(f"guides: posting the tip made earlier that never uploaded: \"{back['title'][:60]}\"")
             return self.deliver(back, cfg, at=at)
+        again = (st.get("tip_retry") or {}) if kind == "tip" else {}
+        resume = Path(again["job"]) if again.get("job") and Path(again["job"]).exists() else None
         try:
             if kind == "tip":
                 from worker import tips
-                rec = tips.make(cfg, self.log)
+                rec = tips.make(cfg, self.log, resume=resume)
             else:
                 rec = make(topic, cfg, self.log, kind=kind)
         except Busy as exc:
@@ -1646,9 +1649,12 @@ class GuideService:
             st["tries"] = st.get("tries", 0) + 1
             if at:                                              # the batch has hours: its time stays open, tried again
                 st["tries"], st["busy_until"] = 0, time.time() + 30 * 60    # later (at its time the old way if need be)
+                if getattr(exc, "job", None):                   # its moment was taken: that same tip goes on next time
+                    st["tip_retry"] = {"fails": int(again.get("fails") or 0), "job": str(exc.job)}
                 self.log(f"guides: {exc}; the morning batch tries the {kind} again in 30 minutes")
             elif st["tries"] >= self.MAX_TRIES:
                 st["tries"], st[slots_key] = 0, {today: done}
+                st.pop("tip_retry", None)
                 self.log(f"guides: {exc}; gave up on this {kind}")
             else:
                 st["busy_until"] = time.time() + 30 * 60
@@ -1657,13 +1663,25 @@ class GuideService:
             return "waiting"
         except Exception as exc:
             st = wv.load_state(STATE)
+            fails = int(again.get("fails") or 0) + 1
+            if at and kind == "tip" and fails < BATCH_TRIES:    # the batch has hours: one failed try (a download blip,
+                job = getattr(exc, "job", None)                 # 12-10 10:53) no longer costs the day's tip. The same
+                st["tip_retry"] = {"fails": fails,              # tip is finished on the next try (its moment, script and
+                                   "job": str(job) if job and fails == 1 else ""}  # voice are kept), a new one after
+                st["busy_until"] = time.time() + 30 * 60
+                wv.save_state(st, STATE)
+                self.log(f"guides: couldn't make the {kind} ({str(exc)[:120]}); the morning batch tries again in 30 minutes")
+                return "waiting"
             st[slots_key] = {today: done}
+            st.pop("tip_retry", None)
             wv.save_state(st, STATE)
             self.log(f"guides: couldn't make the {kind}: {exc}")
             self.notify("guides", f"🎮 Couldn't make a GTA {kind} video: {str(exc)[:160]}")
             return "failed"
         st = wv.load_state(STATE)
         st[slots_key], st["tries"] = {today: done}, 0
+        if kind == "tip":
+            st.pop("tip_retry", None)
         if topic:
             st[queue_key] = (st.get(queue_key) or [])[1:]
         st["videos"] = (st["videos"] + [rec])[-300:]

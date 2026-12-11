@@ -120,9 +120,10 @@ def find_sources(game: dict, log: Callable = print) -> list[dict]:
     return sorted(found.values(), key=lambda e: -e["views"])
 
 
-# Gemini refuses (400 INVALID_ARGUMENT) any stretch of a YouTube video that ends past 60,000 s (16 h 40 min): found
-# 12-10 on a 34-hour walkthrough, where every pick from its second half failed and ended that tip attempt
-GEMINI_REACH_S = 60000
+# Gemini refuses (400 INVALID_ARGUMENT) any stretch of a YouTube video that ends at or past 60,000 s (16 h 40 min):
+# found 12-10 on a 34-hour walkthrough, where every pick from its second half failed and ended that tip attempt.
+# The last second it takes as an end is 59,999 (12-11: a window ending at exactly 60,000 was still refused)
+GEMINI_REACH_S = 59999
 
 
 def windows(duration: float, minutes: float) -> list[tuple[int, int]]:
@@ -383,7 +384,7 @@ def from_clock(times: list, a: float, span: float) -> list:
 
 def detail(m: dict, log: Callable = print) -> dict:
     """The moment shot by shot. Times are seconds into the stretch [m["a"], m["b"]] it was watched over."""
-    a, b = max(0.0, m["start"] - 6), m["end"] + 6
+    a, b = max(0.0, m["start"] - 6), min(m["end"] + 6, GEMINI_REACH_S)
     raw = watch(m["url"], a, b, DETAIL_PROMPT.format(game=guides.settings()["game"], lesson=m["lesson"]), detail=True, log=log)
     if raw is None:
         raise guides.Busy("Gemini couldn't watch the moment closely")
@@ -616,17 +617,31 @@ def shot_command(src: Path, at: float, dur: float, focus: str, bars: str, out: P
             "-video_track_timescale", "15360", str(out)]
 
 
-def fetch(m: dict, d: dict, dest: Path) -> Path:
-    """The stretch the shot list's seconds count from, cut exactly there (the beats are timed against it)."""
+FETCH_TRIES, FETCH_WAIT_S = 3, 20
+
+
+def fetch(m: dict, d: dict, dest: Path, log: Callable = print) -> Path:
+    """The stretch the shot list's seconds count from, cut exactly there (the beats are timed against it). A failed
+    download is tried again: 12-10 10:53 one blip ("ffmpeg exited with code 8") cost that day's 19:30 tip, and the
+    same stretch downloaded fine later."""
     import yt_dlp
     if dest.exists():
         return dest
-    with cs._ydl(outtmpl=str(dest.with_suffix(".%(ext)s")), merge_output_format="mp4", force_keyframes_at_cuts=True,
-                 format="bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/b[height<=1080]/b",
-                 download_ranges=yt_dlp.utils.download_range_func(None, [(d["a"], d["b"])])) as y:
-        y.download([m["url"]])
-    if not dest.exists():
-        raise RuntimeError("the gameplay download left no file")
+    for n in range(1, FETCH_TRIES + 1):
+        try:
+            with cs._ydl(outtmpl=str(dest.with_suffix(".%(ext)s")), merge_output_format="mp4", force_keyframes_at_cuts=True,
+                         format="bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/b[height<=1080]/b",
+                         download_ranges=yt_dlp.utils.download_range_func(None, [(d["a"], d["b"])])) as y:
+                y.download([m["url"]])
+            if not dest.exists():
+                raise RuntimeError("the gameplay download left no file")
+            return dest
+        except Exception as exc:
+            dest.unlink(missing_ok=True)                        # never a half-written stretch on the next try
+            if n == FETCH_TRIES:
+                raise
+            log(f"tips: the gameplay download failed ({str(exc)[:80]}); trying again (try {n + 1})")
+            time.sleep(FETCH_WAIT_S)
     return dest
 
 
@@ -683,12 +698,23 @@ def top_up(log: Callable = print, low: int = 3, every_h: float = 3) -> int:
 
 
 def make(cfg: Optional[dict] = None, log: Callable = print, resume: Optional[Path] = None) -> dict:
-    """One tip Short, from a waiting moment (looking for one first if none waits) to the finished mp4 and its record."""
+    """One tip Short, from a waiting moment (looking for one first if none waits) to the finished mp4 and its record.
+    A failure after the moment was taken carries the job folder (exc.job): its moment, script and voice are kept
+    there, so the morning batch can finish that same tip on its next try instead of losing the moment."""
     cfg = cfg or guides.settings()
-    st = load()
     job = resume or guides.WORK / (datetime.now().strftime("%Y%m%d-%H%M%S") + "-tip")
     job.mkdir(parents=True, exist_ok=True)
     job = job.resolve()
+    try:
+        return _make(cfg, log, job)
+    except Exception as exc:
+        if (job / "moment.json").exists():
+            exc.job = job
+        raise
+
+
+def _make(cfg: dict, log: Callable, job: Path) -> dict:
+    st = load()
     mfile = job / "moment.json"
     if mfile.exists():
         m, d = (json.loads(mfile.read_text())[k] for k in ("moment", "detail"))
@@ -749,7 +775,7 @@ def make(cfg: Optional[dict] = None, log: Callable = print, resume: Optional[Pat
     said = respell(words, [t for b in beats for t in b["say"].split()])
     chunks = [(a + LEAD, b + LEAD, t, k) for a, b, t, k in caption_chunks(said, total)]
 
-    src = fetch(m, d, job / "footage.mp4")
+    src = fetch(m, d, job / "footage.mp4", log)
     length = min(length, float(clips.probe(src)["duration"]))
     try:
         bars = guides.detect_bars(src)
