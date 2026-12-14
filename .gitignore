@@ -138,3 +138,6 @@ memory/text_commands.json
 memory/text_commands.tmp
 # The TV Browser's Chrome profile (worker/tv_browser.py): cookies and any sign-ins
 config/tv_browser/
+
+# coloring books (worker/coloring_book.py): drawings and print PDFs
+memory/coloring_books/
