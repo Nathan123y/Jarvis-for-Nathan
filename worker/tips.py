@@ -617,9 +617,12 @@ def shot_command(src: Path, at: float, dur: float, focus: str, bars: str, out: P
           f"eq=brightness=-0.06:saturation=1.15[bg];"
           f"[b]crop='min(iw,ih*{FW}/{FH})':ih:'(iw-ow)*{kx}':0,scale={FW}:{FH},"
           f"scale=w='2*trunc({FW // 2}*{z})':h='2*trunc({FH // 2}*{z})':eval=frame,crop={FW}:{FH}[fg];"
-          f"[bg][fg]overlay=0:{FY},setsar=1,format=yuv420p[v]")
+          f"[bg][fg]overlay=0:{FY},setsar=1,format=yuv420p[v];"
+          # the game sound, padded with silence: a download whose sound stops early (12-13: 44 s of sound in 105 s of
+          # video) gave the later pieces no sound track at all, and the final mix's [0:a] then failed the whole tip
+          f"[0:a:0]aresample=48000,apad=whole_dur={dur:.2f}[a]")
     return [wv.ffmpeg(), "-loglevel", "error", "-y", "-ss", f"{at:.2f}", "-t", f"{dur:.2f}", "-i", str(src),
-            "-filter_complex", fc, "-map", "[v]", "-map", "0:a:0", "-t", f"{dur:.2f}",
+            "-filter_complex", fc, "-map", "[v]", "-map", "[a]", "-t", f"{dur:.2f}",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-c:a", "aac", "-ar", "48000", "-ac", "2",
             "-video_track_timescale", "15360", str(out)]
 
