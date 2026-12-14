@@ -338,8 +338,15 @@ def scout(log: Callable = print, want: int = 1) -> int:
         st = load()
         st["scouted"].setdefault(src["id"], []).append(list(w))
         if raw.get("is_game") is False or raw.get("commentary") is True:
-            st["bad"].append(src["id"])
-            log(f"tips: \"{src['title'][:50]}\" isn't clean gameplay; skipped from now on")
+            # one stretch judged unclean (a cutscene, a menu, or flash-lite standing in while flash is busy) is no
+            # verdict on a video we've already made tips from: only that stretch is passed over. The two best sources
+            # (15 tips between them) were banned for good on one such look (12-09, 12-13)
+            if any(x.get("source") == src["id"] for x in st["used"] + st["moments"]):
+                log(f"tips: {w[0] // 60}-{w[1] // 60} min of \"{src['title'][:50]}\" isn't clean gameplay; "
+                    "that stretch is skipped (the video has given tips before)")
+            else:
+                st["bad"].append(src["id"])
+                log(f"tips: \"{src['title'][:50]}\" isn't clean gameplay; skipped from now on")
             save(st)
             continue
         new = clean_moments(raw, src, w, float(cfg["min_score"]), taken)
