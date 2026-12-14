@@ -436,75 +436,92 @@ def interior_pages(book: dict, d: Path) -> list:
     return [pg.convert("1") for pg in pages]
 
 
+def accent(art) -> tuple:
+    """The art's strongest colour (a common, saturated one), for the title and spine."""
+    import colorsys
+    small = art.convert("RGB").resize((96, 144)).quantize(colors=10).convert("RGB")
+    best, score = (90, 60, 50), -1.0
+    for count, rgb in small.getcolors(96 * 144) or []:
+        h, l, sat = colorsys.rgb_to_hls(*(c / 255 for c in rgb))
+        if 0.25 < l < 0.75 and count * sat > score:
+            best, score = rgb, count * sat
+    return best
+
+
+def shade(rgb: tuple, k: float) -> tuple:
+    """k < 1 darkens towards black, k > 1 lightens towards white."""
+    if k <= 1:
+        return tuple(int(c * k) for c in rgb)
+    return tuple(int(c + (255 - c) * (k - 1)) for c in rgb)
+
+
 def cover_image(book: dict, d: Path, pages: int, sample: list):
-    """The full wrap (back | spine | front) as one RGB image at 300 DPI."""
+    """The full wrap (back | spine | front) as one RGB image at 300 DPI. KDP prints the barcode at the bottom right of
+    the back, so that corner is left empty."""
     from PIL import Image, ImageDraw, ImageOps
     Wi, Hi = cover_size(pages)
     W, H = px(Wi), px(Hi)
     art = Image.open(d / "cover_art.png").convert("RGB")
-    bg = art.resize((1, 1), Image.LANCZOS).getpixel((0, 0))           # the art's own average colour, lightened
-    soft = tuple(int(c + (255 - c) * 0.55) for c in bg)
-    deep = tuple(int(c * 0.45) for c in bg)
-    cv = Image.new("RGB", (W, H), soft)
-    front_x = px(BLEED + TRIM[0] + spine_width(pages))
-    fw, fh = W - front_x, H
-    # front: the art fills the panel (cropped to it)
-    cv.paste(ImageOps.fit(art, (fw, fh), Image.LANCZOS, centering=(0.5, 0.55)), (front_x, 0))
+    acc = accent(art)
+    deep = shade(acc, 0.45)
+    paper = shade(art.resize((1, 1), Image.LANCZOS).getpixel((0, 0)), 1.6)
+    cv = Image.new("RGB", (W, H), paper)
     dr = ImageDraw.Draw(cv)
-    safe = px(BLEED + 0.375)
-    tw = fw - 2 * safe + px(BLEED)
-    size = 190
+    spine_x, front_x = px(BLEED + TRIM[0]), px(BLEED + TRIM[0] + spine_width(pages))
+    fw = W - front_x
+    # front: the art fills the panel, the title in the empty top
+    cv.paste(ImageOps.fit(art, (fw, H), Image.LANCZOS, centering=(0.5, 0.55)), (front_x, 0))
+    safe = px(0.5)
+    cx = front_x + (fw - px(BLEED)) // 2
+    tw = fw - px(BLEED) - 2 * safe
+    dr.text((cx, px(BLEED + 0.4)), book["author"].upper(), font=_font(46), fill=deep, anchor="ma",
+            stroke_width=6, stroke_fill=(255, 255, 255))
+    size = 200
     while size > 90:
         f = _font(size)
         lines = _wrap(dr, book["title"], f, tw)
         if len(lines) <= 3:
             break
         size -= 10
-    y = px(BLEED + 0.55)
-    cx = front_x + (fw - px(BLEED)) // 2
+    y = px(BLEED + 0.75)
     for ln in lines:
-        dr.text((cx, y), ln, font=f, fill=(255, 255, 255), anchor="ma", stroke_width=16, stroke_fill=deep)
-        y += int(size * 1.12)
+        dr.text((cx, y), ln, font=f, fill=deep, anchor="ma", stroke_width=14, stroke_fill=(255, 255, 255))
+        y += int(size * 1.1)
     if book.get("subtitle"):
-        sf = _font(64)
-        sub = _wrap(dr, book["subtitle"], sf, tw - px(0.4))[:3]
-        pad = px(0.12)
-        h = len(sub) * 78 + 2 * pad
-        dr.rounded_rectangle([cx - tw // 2, y + 10, cx + tw // 2, y + 10 + h], radius=40, fill=(255, 255, 255))
-        yy = y + 10 + pad
+        sf = _font(60)
+        sub = _wrap(dr, book["subtitle"], sf, tw - px(0.5))[:3]
+        pad, lh = px(0.12), 74
+        dr.rounded_rectangle([cx - tw // 2, y + 20, cx + tw // 2, y + 20 + len(sub) * lh + 2 * pad], radius=40,
+                             fill=deep)
+        yy = y + 20 + pad
         for ln in sub:
-            dr.text((cx, yy), ln, font=sf, fill=deep, anchor="ma")
-            yy += 78
-    af = _font(54)
-    dr.text((cx, H - px(BLEED + 0.45)), book["author"], font=af, fill=(255, 255, 255), anchor="md",
-            stroke_width=10, stroke_fill=deep)
-    # spine: a solid band in the deep colour
-    dr.rectangle([px(BLEED + TRIM[0]), 0, front_x, H], fill=deep)
-    # back: sample pages, a short blurb; the bottom-right stays clear for KDP's barcode
+            dr.text((cx, yy), ln, font=sf, fill=(255, 255, 255), anchor="ma")
+            yy += lh
+    # spine: a solid band in the title colour
+    dr.rectangle([spine_x, 0, front_x, H], fill=deep)
+    # back: a heading, six sample pages, a short blurb left of the barcode corner
     bx0, bx1 = px(BLEED + 0.5), px(BLEED + TRIM[0] - 0.5)
-    bf = _font(70)
-    dr.text(((bx0 + bx1) // 2, px(BLEED + 0.6)), "Relax, color, unwind", font=bf, fill=deep, anchor="ma")
-    cols, gap = 2, px(0.25)
-    tw2 = (bx1 - bx0 - gap) // cols
+    dr.text(((bx0 + bx1) // 2, px(BLEED + 0.45)), "Relax, color, unwind", font=_font(96), fill=deep, anchor="ma")
+    cols, gap = 3, px(0.2)
+    tw2 = (bx1 - bx0 - (cols - 1) * gap) // cols
     th2 = int(tw2 * 1.3)
-    top = px(BLEED + 1.35)
-    for i, pg in enumerate(sample[:4]):
-        thumb = Image.open(pg).convert("RGB")
-        thumb = ImageOps.pad(thumb, (tw2 - 30, th2 - 30), color=(255, 255, 255))
+    top = px(BLEED + 1.3)
+    for i, pg in enumerate(sample[:6]):
         x = bx0 + (i % cols) * (tw2 + gap)
         yv = top + (i // cols) * (th2 + gap)
-        dr.rounded_rectangle([x, yv, x + tw2, yv + th2], radius=30, fill=(255, 255, 255), outline=deep, width=8)
-        cv.paste(thumb, (x + 15, yv + 15))
-    blurb_top = top + 2 * th2 + gap + px(0.2)
-    pf = _font(44, plain=True)
-    n = sum(1 for p in book["pages"] if p["state"] == "ok")
-    blurb = (f"{min(n, book['designs'])} bold and easy designs, printed one per page with a blank back. "
-             "Big simple shapes, thick lines and cozy little moments: easy to finish, lovely to give.")
-    lines = _wrap(dr, blurb, pf, bx1 - bx0 - px(2.6))
-    yy = blurb_top
-    for ln in lines[:5]:
-        dr.text((bx0, yy), ln, font=pf, fill=deep)
-        yy += 56
+        dr.rounded_rectangle([x, yv, x + tw2, yv + th2], radius=26, fill=(255, 255, 255), outline=deep, width=7)
+        thumb = ImageOps.contain(Image.open(pg).convert("RGB"), (tw2 - 60, th2 - 60))
+        cv.paste(thumb, (x + (tw2 - thumb.width) // 2, yv + (th2 - thumb.height) // 2))
+    n = min(sum(1 for p in book["pages"] if p["state"] == "ok"), book["designs"])
+    barcode_left = px(BLEED + TRIM[0] - 0.25 - 2.3)
+    pf = _font(50, plain=True)
+    yy = top + 2 * th2 + gap + px(0.35)
+    for para in (f"{n} bold and easy designs, each printed on its own page with a blank back.",
+                 "Big simple shapes, thick lines and cozy little moments: easy to finish, lovely to give."):
+        for ln in _wrap(dr, para, pf, barcode_left - bx0 - px(0.3)):
+            dr.text((bx0, yy), ln, font=pf, fill=deep)
+            yy += 64
+        yy += 30
     return cv
 
 
@@ -523,7 +540,7 @@ def build(slug: str, log=print, root: Path = BOOKS) -> dict:
     pages = interior_pages(book, d)
     pages[0].save(out / "interior.pdf", save_all=True, append_images=pages[1:], resolution=DPI)
     sample = [d / "pages" / f"page{p['n']:03d}.png" for p in ok[:book["designs"]]]
-    sample = [sample[i] for i in (0, len(sample) // 3, 2 * len(sample) // 3, len(sample) - 1)]
+    sample = [sample[round(i * (len(sample) - 1) / 5)] for i in range(6)] if len(sample) >= 6 else sample
     cover = cover_image(book, d, len(pages), sample)
     cover.save(out / "cover.pdf", resolution=DPI)
     front = cover.crop((cover.width - px(BLEED + TRIM[0]), 0, cover.width, cover.height))
