@@ -127,7 +127,9 @@ PRODUCTS = {
     "card": {"name": "Christmas Card", "blueprint": 10717, "provider": 28, "profit": 3.0,       # District Photo, US
              "sizes": ('5" x 7" (square corner) / Eggshell / 1 pc', '5" x 7" (square corner) / Eggshell / 10 pcs'),
              "fill": 0.85},
-    "doormat": {"name": "Doormat", "blueprint": 1346, "provider": 99, "profit": 6.0, "art": "slogan", "fill": 0.85},
+    # 2026-12-14: Printify took blueprint 1346 (24" x 16") out of its catalog; 1601 is the same kind of mat (polyester
+    # felt top, rubber base) from the same provider, 18" x 30"
+    "doormat": {"name": "Doormat", "blueprint": 1601, "provider": 99, "profit": 6.0, "art": "slogan", "fill": 0.85},
     "desk_mat": {"name": "Desk Mat", "blueprint": 975, "provider": 99, "profit": 7.0, "art": "tile", "fill": 1.0},
     "can_cooler": {"name": "Can Cooler", "blueprint": 636, "provider": 99, "profit": 5.0,
                    "positions": ("front", "back"), "fill": 0.9},
