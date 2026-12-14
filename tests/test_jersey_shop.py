@@ -37,11 +37,15 @@ class FakeClients:
 
 
 class FakeShop:
-    def __init__(self, tmp, tiktok_live=50, ebay_count=0):
+    def __init__(self, tmp, tiktok_live=50, ebay_count=0, ebay_never_taken=0):
         self.c = FakeClients()
         self.state_path = tmp / "etsy_shop.json"
+        ebay = {f"k{i}": {"id": f"e{i}", "url": f"https://www.ebay.com/itm/{i}", "listed_at": 0}
+                for i in range(ebay_count)}
+        ebay.update({f"n{i}": {"id": f"n{i}", "url": "", "listed_at": 0, "published": True}
+                     for i in range(ebay_never_taken)})
         designs = [{"id": "old1", "slogan": "OLD", "channels": {"tiktok": {"tee": {"id": "t1", "published": True}},
-                                                                 "ebay": {"tee": {"id": f"e{i}"} for i in range(ebay_count)}}},
+                                                                 "ebay": ebay}},
                    {"id": "won", "slogan": "SOLD", "channels": {"tiktok": {"tee": {"id": "t2", "published": True}}}}]
         self.state_path.write_text(json.dumps({"designs": designs, "sales_log": [{"designs": ["won"]}]}))
         self.live, self.published, self.ended_ebay = tiktok_live, [], 0
@@ -179,10 +183,18 @@ class JerseyTests(unittest.TestCase):
 
     def test_ebay_full_ends_an_old_listing(self):
         tmp_path = self.tmp
-        shop = FakeShop(tmp_path, ebay_count=3)
+        shop = FakeShop(tmp_path, ebay_count=250)
         j, _, _ = make(tmp_path, shop)
         assert j.make_room_ebay({"id": 3}) is True
         assert shop.ended_ebay == 1
+
+    def test_ebay_room_counts_only_live_listings_against_ebays_free_limit(self):
+        # 170 live and 67 eBay never took, over the shop's own budget (ebay_max 1) but under eBay's 250 free: nothing
+        # is ended (until 2026-12-14 this ended a shirt for every new jersey)
+        shop = FakeShop(self.tmp, ebay_count=170, ebay_never_taken=67)
+        j, _, _ = make(self.tmp, shop)
+        assert j.make_room_ebay({"id": 3}) is True
+        assert shop.ended_ebay == 0
 
     def test_reject_deletes_the_draft(self):
         tmp_path = self.tmp

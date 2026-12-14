@@ -341,7 +341,7 @@ DEFAULTS = {"enabled": True, "designs_per_day": 1, "time": "06:00",  # live befo
             "etsy_products": ["ugly_sweater", "sweater_tee", "sweater_hoodie", "pet_bandana", "ornament", "tee",
                               "youth_tee", "toddler_tee", "hoodie", "mug"],
             "etsy_per_design": 3,
-            # eBay lists 250 a month free, and its listings renew monthly against that, so live listings stay under it
+            # the shop's own eBay listings stay under this; with the jerseys, all live listings also stay under EBAY_FREE
             "ebay_max": 250,
             # TikTok Shop (2026-11-08, user: "lets do tik tok shop"): free to list, ~6-8% a sale. New shops get
             # reviewed, so at most this many new listings a day, newest designs first
@@ -970,6 +970,7 @@ def channel_title(rec: dict, product: str, channel: str) -> str:
 
 
 EBAY_GRACE = 86400     # eBay takes a new listing within minutes; a day on, one without its link was never taken
+EBAY_FREE = 250        # eBay lists 250 a month free and live listings renew monthly against it: past it each costs ~$0.35
 
 
 def ebay_holds_slot(prod: dict, now: float) -> bool:
@@ -1122,12 +1123,14 @@ class Shop:
     def __init__(self, clients=None, *, state_path: Path = STATE, art_dir: Path = ART,
                  cfg: Callable[[], dict] = settings, log: Callable[[str], None] = print,
                  notify: Optional[Callable[[str, str], None]] = None, clock: Callable[[], float] = time.time,
-                 trends_fetch: Optional[Callable[[], dict]] = None, notebook_path: Optional[Path] = None):
+                 trends_fetch: Optional[Callable[[], dict]] = None, notebook_path: Optional[Path] = None,
+                 jersey_state: Optional[Path] = None):
         from worker import shop_agents
         self.c = clients or Clients()
         self.trends_fetch = trends_fetch
         self.nb_path = notebook_path or shop_agents.NOTEBOOK
         self.state_path, self.art_dir, self.cfg, self.log, self.clock = state_path, art_dir, cfg, log, clock
+        self.jersey_state = jersey_state or Path(state_path).parent / "jersey.json"     # the jersey line's eBay listings
         self.notify = notify or (lambda kind, text: None)
         self._variants = _VARIANTS if clients is None else {}     # the real catalog is shared across passes
 
@@ -1699,13 +1702,15 @@ class Shop:
         product["published"] = True
 
     def end_oldest_ebay(self, st: dict, shop: dict, sold: set) -> bool:
-        """Delete the oldest eBay product of a design that never sold and isn't a winner's spin-off (Printify takes
-        the listing down with it). True when one was ended."""
+        """Delete the oldest eBay listing of a design that never sold and isn't a winner's spin-off (Printify takes
+        the listing down with it). Products eBay never took are passed over. True when one was ended."""
         for d in st["designs"]:
             if d.get("id") in sold or d.get("spinoff_of"):
                 continue
             ebay = d.get("channels", {}).get("ebay", {})
             for kind, prod in list(ebay.items()):
+                if not ebay_holds_slot(prod, self.clock()):
+                    continue                               # eBay never took it: ending it frees no slot
                 try:
                     self.c.printify("DELETE", f"shops/{shop['id']}/products/{prod['id']}.json")
                 except Exception as exc:
@@ -1716,6 +1721,14 @@ class Shop:
                 self.log(f"shop: ended eBay {kind} of '{d.get('slogan')}' to make room")
                 return True
         return False
+
+    def ebay_jerseys(self) -> int:
+        """The jersey line's eBay listings: they share eBay's free listings with the shop's."""
+        try:
+            designs = json.loads(self.jersey_state.read_text()).get("designs") or []
+        except (OSError, ValueError, AttributeError):
+            return 0
+        return sum(1 for r in designs if (r.get("channels", {}).get("ebay") or {}).get("jersey"))
 
     def tiktok_live(self, shop_id: int) -> Optional[int]:
         """How many listing slots the TikTok store uses: every product in Printify's TikTok store counts, whether TikTok
@@ -1746,6 +1759,7 @@ class Shop:
         done = []
         on_ebay = sum(1 for d in st["designs"] for p in d.get("channels", {}).get("ebay", {}).values()
                       if ebay_holds_slot(p, self.clock()))
+        jerseys = self.ebay_jerseys()
         refused = ebay_refused(st["designs"], self.clock())
         if sorted(refused) != st.get("ebay_refused"):
             st["ebay_refused"] = sorted(refused)
@@ -1823,10 +1837,11 @@ class Shop:
                         if on_ebay >= cfg.get("ebay_max", 250) and cfg.get("ebay_rotate") and winning(rec) \
                                 and self.end_oldest_ebay(st, shop, sold):
                             on_ebay -= 1                   # a slot freed for the winner's spin-off
-                        if on_ebay >= cfg.get("ebay_max", 250):
+                        if on_ebay >= cfg.get("ebay_max", 250) or on_ebay + jerseys >= EBAY_FREE:
                             if st.get("ebay_full_texted") != datetime.fromtimestamp(self.clock()).strftime("%Y-%m"):
                                 st["ebay_full_texted"] = datetime.fromtimestamp(self.clock()).strftime("%Y-%m")
-                                self.notify("shop", f"🛍️ eBay has {on_ebay} listings, its free limit: new designs "
+                                self.notify("shop", f"🛍️ eBay has {on_ebay} of our designs and {jerseys} jerseys listed, "
+                                                    "the shop's share of its free limit: new designs "
                                                     "now go only on the free Pop-Up Store (and Etsy's daily pick).")
                             continue
                         on_ebay += 1

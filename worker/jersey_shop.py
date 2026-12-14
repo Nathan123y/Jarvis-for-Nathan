@@ -398,11 +398,15 @@ class Jerseys:
         return False
 
     def make_room_ebay(self, store: dict) -> bool:
-        from worker.shop import load_state, save_state
+        from worker.shop import EBAY_FREE, ebay_holds_slot, load_state, save_state
         sst = load_state(self.shop.state_path)
-        cfg = self.shop.cfg()
-        on_ebay = sum(len(d.get("channels", {}).get("ebay", {})) for d in sst["designs"])
-        if on_ebay + self.ebay_jerseys() < cfg.get("ebay_max", 250):
+        # a shirt is ended only when eBay's free listings are really used up: listings eBay took (or new enough that it
+        # still may), plus the jerseys. Until 2026-12-14 this counted every product ever sent (67 eBay never took)
+        # against the shop's own budget (ebay_max 166), so with ~170 of 250 live each new jersey ended a shirt
+        now = self.clock()
+        on_ebay = sum(1 for d in sst["designs"] for p in d.get("channels", {}).get("ebay", {}).values()
+                      if ebay_holds_slot(p, now))
+        if on_ebay + self.ebay_jerseys() < EBAY_FREE:
             return True
         sold = {i for x in sst.get("sales_log") or [] for i in x.get("designs") or []}
         ok = self.shop.end_oldest_ebay(sst, store, sold)

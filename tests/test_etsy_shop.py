@@ -460,6 +460,31 @@ class ListingTests(_Base):
         self.assertEqual(len([1 for m, p, b in c.calls if m == "DELETE"]), 1)
         self.assertNotIn("tee", ws.load_state(self.dir / "s.json")["designs"][0]["channels"]["ebay"])
 
+    def test_ending_an_ebay_listing_passes_over_products_ebay_never_took(self):
+        c = FakeClients(shops=[{"id": 5, "sales_channel": "ebay"}])
+        s = self.shop(c)
+        now = 1_792_900_000
+        st = {"designs": [
+            {"id": "a", "slogan": "A", "channels": {"ebay": {"hoodie": {"id": "h1", "url": "", "listed_at": now - 9e5}}}},
+            {"id": "b", "slogan": "B", "channels": {"ebay": {"tee": {"id": "t2", "url": "https://www.ebay.com/itm/2",
+                                                                      "listed_at": now - 9e5}}}}]}
+        self.assertTrue(s.end_oldest_ebay(st, {"id": 5}, set()))
+        self.assertEqual([p for m, p, b in c.calls if m == "DELETE"], ["shops/5/products/t2.json"])
+        self.assertIn("hoodie", st["designs"][0]["channels"]["ebay"])           # left alone: it frees no slot
+        self.assertFalse(s.end_oldest_ebay(st, {"id": 5}, set()))              # nothing live left to end
+
+    def test_the_shop_leaves_ebays_free_listings_the_jerseys_use(self):
+        c = FakeClients(shops=[{"id": 5, "sales_channel": "ebay"}])
+        s = self.shop(c, ebay_max=250)
+        (self.dir / "jersey.json").write_text(json.dumps({"designs": [
+            {"slug": f"j{i}", "channels": {"ebay": {"jersey": {"id": f"j{i}", "published": True}}}} for i in range(250)]}))
+        self.assertEqual(s.ebay_jerseys(), 250)
+        s.make_design(only=["tee"])
+        s.list_pending()
+        rec = ws.load_state(self.dir / "s.json")["designs"][-1]
+        self.assertNotIn("ebay", rec.get("channels", {}))
+        self.assertEqual(len([t for k, t in self.sent if "free limit" in t]), 1)
+
     def test_without_rotation_a_full_ebay_takes_nothing_down(self):
         c = FakeClients(shops=[{"id": 5, "sales_channel": "ebay"}])
         s = self.shop(c, ebay_max=1)
