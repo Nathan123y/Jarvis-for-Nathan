@@ -50,7 +50,9 @@ class PlanTests(unittest.TestCase):
 
     def test_plan_saves_spares_for_failing_pages(self):
         with tempfile.TemporaryDirectory() as tmp:
-            b = cb.plan("cozy-cats", "cozy cats", 20, ask=lambda p: plan_answer(40), root=Path(tmp))
+            asked = []
+            b = cb.plan("cozy-cats", "cozy cats", 20, ask=lambda p: asked.append(p) or plan_answer(40), root=Path(tmp))
+            self.assertIn("The book has 20 designs", asked[0])            # the listing counts designs, not spares
             self.assertEqual(len(b["pages"]), 26)
             self.assertEqual(cb.load("cozy-cats", Path(tmp))["designs"], 20)
             with self.assertRaises(FileExistsError):

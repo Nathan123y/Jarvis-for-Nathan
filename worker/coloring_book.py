@@ -52,16 +52,16 @@ STYLE = ("black line art on pure white, VERY thick bold clean outlines of even w
 PLAN_PROMPT = """You plan an adult coloring book for Amazon KDP in the popular "bold and easy" cozy style (thick lines,
 simple big shapes, relaxing, cute). Theme: {theme}.
 
-Give {n} different pages. Each page is ONE clear scene with one main subject (up to 2 more small ones) in a cozy
+The book has {designs} designs. Give {n} different page scenes (a few spares). Each page is ONE clear scene with one main subject (up to 2 more small ones) in a cozy
 everyday setting: seasons, rooms, hobbies, food, plants, little adventures. No two pages alike; vary the setting, the
 pose and the props. Nothing that needs text, no brand, character, celebrity or trademark, no scary or sad scenes,
 nothing too detailed or tiny. Write each scene as one short drawing instruction (under 35 words).
 
 Also write the listing: a title under 60 characters that starts with the main search phrase (like "Cozy Cats Coloring
-Book for Adults"), a subtitle under 120 characters (number of designs, "bold and easy", who it's for, relaxation), a
-warm 120-180 word description in plain sentences (what's inside, single-sided pages, simple designs for all levels, a
+Book for Adults"), a subtitle under 120 characters ({designs} designs, "bold and easy", who it's for, relaxation), a
+warm 120-180 word description that says {designs} designs in plain sentences (what's inside, single-sided pages, simple designs for all levels, a
 gift idea), 7 Amazon search phrases of 2-5 words each that buyers would type (no words already in the title, no brand
-names, no "bestseller", "free" or "new"), 2 BISAC-style categories, and one cover scene (the cutest, most giftable
+names, no "bestseller", "free" or "new"), 2 Amazon book categories for coloring books (like "Coloring Books for Grown-Ups / Animals"), and one cover scene (the cutest, most giftable
 scene, described for a full colour illustration in the same style).
 
 Answer only JSON: {{"title": "", "subtitle": "", "description": "", "keywords": ["", ...], "categories": ["", ""],
@@ -137,7 +137,7 @@ def plan(slug: str, theme: str, designs: int = 50, ask: Optional[Callable] = Non
     if ask is None:
         from core import gemini
         ask = lambda prompt: gemini.as_json(prompt, tier=gemini.SMART, timeout_ms=240_000)  # noqa: E731
-    raw = ask(PLAN_PROMPT.format(theme=theme, n=designs + 6))        # a few spare scenes for pages that keep failing
+    raw = ask(PLAN_PROMPT.format(theme=theme, n=designs + 6, designs=designs))        # a few spare scenes for pages that keep failing
     book = clean_plan(raw, designs + 6)
     book.update({"slug": slug, "theme": theme, "designs": designs, "author": AUTHOR, "made": time.time(),
                  "cover": {"state": "todo", "tries": 0}})
