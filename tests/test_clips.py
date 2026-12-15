@@ -479,6 +479,29 @@ class ScoutTests(unittest.TestCase):
                 self.assertFalse(cs.Scout().due(dict(on, start_date="2999-01-01", prelaunch=False), st, 1000.0 + 1801))   # not before launch
                 self.assertTrue(cs.Scout().due(dict(on, start_date="2999-01-01"), st, 1000.0 + 1801))    # ...unless streamers' own videos are wanted
 
+    def test_a_live_recording_twitch_wont_hand_over_is_asked_for_once(self):
+        from worker import clip_scout as cs
+        asked, said = [], []
+
+        def details(url):
+            asked.append(url)
+            if "/videos/" in url:                       # what yt-dlp raises when Twitch gives no playback token
+                raise TypeError("'NoneType' object is not subscriptable")
+            return {"live_status": "is_live"}
+
+        with tempfile.TemporaryDirectory() as d:
+            with patch.object(clips, "STATE", Path(d) / "clips.json"), patch.object(clips, "INBOX", Path(d) / "inbox"), \
+                    patch.object(clips, "inbox", lambda **k: []), patch.object(clips, "streamer_scores", lambda: {}), \
+                    patch.object(cs, "details", details), \
+                    patch.object(cs, "listing", lambda url, n: [{"id": "v77", "url": "https://www.twitch.tv/videos/77"}]), \
+                    patch.object(cs.Scout, "taps_look", lambda self, *a, **k: 0):
+                cfg = dict(cs.DEFAULTS, twitch="closedone", live=True)
+                for _ in range(3):
+                    self.assertEqual(cs.Scout(said.append).live(cfg), 0)
+        self.assertEqual(asked.count("https://www.twitch.tv/videos/77"), 1)     # not again every look
+        self.assertEqual(len([m for m in said if "closed to viewers" in m]), 1)
+        self.assertFalse([m for m in said if "couldn't watch" in m])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -578,6 +578,7 @@ class Scout:
         st = wv.load_state(clips.STATE)
         st["live_at"] = time.time()
         heard = dict(st.get("live_heard") or {})
+        closed = list(st.get("live_closed") or [])             # live recordings Twitch won't hand over
         wv.save_state(st, clips.STATE)
         scores = clips.streamer_scores()                    # winners are looked at first and always have room
         there = clips.inbox(settle_s=0)
@@ -601,7 +602,20 @@ class Scout:
                 vods = listing(f"https://www.twitch.tv/{ch}/videos?filter=archives&sort=time", 1)
                 if not vods:
                     continue                                        # this streamer keeps no recordings
-                info = details(vods[0]["url"])
+                vod = str(vods[0].get("id") or vods[0].get("url"))
+                if vod in closed:
+                    continue
+                try:
+                    info = details(vods[0]["url"])
+                except TypeError as exc:
+                    # Twitch gave no playback token for this broadcast (closed to viewers, e.g. subscribers only):
+                    # yt-dlp fails inside its Twitch code. It stays closed, so it isn't asked again every look
+                    # (12-09 shroud, 12-14 plaqueboymax: the same failure every 4 minutes for as long as they were live)
+                    if "not subscriptable" not in str(exc):
+                        raise
+                    closed.append(vod)
+                    self.log(f"scout: {ch}'s live recording is closed to viewers; skipped until their next stream")
+                    continue
                 length = float(info.get("duration") or 0)
                 chapter = (info.get("chapters") or [{}])[-1]        # what they're playing now
                 if info.get("live_status") != "is_live" or not is_game(chapter.get("title"), names):
@@ -627,6 +641,7 @@ class Scout:
                 self.log(f"scout: couldn't watch {ch}'s live stream ({str(exc)[:80]})")
         st = wv.load_state(clips.STATE)
         st["live_heard"] = dict(list(heard.items())[-60:])
+        st["live_closed"] = closed[-30:]
         wv.save_state(st, clips.STATE)
         try:                                                # a Kick/YouTube streamer gets the same room as on Twitch: an
             got += self.taps_look(cfg, names, room - got if fixed else None, on_twitch,      # inbox full of a weaker
