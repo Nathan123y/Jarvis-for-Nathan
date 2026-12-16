@@ -37,6 +37,30 @@ class PlanTests(unittest.TestCase):
         self.assertIsNone(ys.plan_slot("06:00,17:00", [], datetime(2026, 12, 10, 16, 30), "05:00"))
 
 
+class WorkLeftTests(unittest.TestCase):
+    """The YouTube Chrome is closed once this says there's nothing left (worker/social_gate.py)."""
+
+    def left(self, now, clip_slots=(), tip_slots=(), videos=()):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "clips.json").write_text(json.dumps({"slots": {"2026-12-10": list(clip_slots)}, "videos": []}))
+            (d / "guides.json").write_text(json.dumps({"tip_slots": {"2026-12-10": list(tip_slots)}, "videos": []}))
+            (d / "held.json").write_text(json.dumps({"videos": list(videos)}))
+            on = dict(enabled=True, schedule_ahead=True, batch_time="05:00")
+            with patch.object(clips, "STATE", d / "clips.json"), patch.object(g, "STATE", d / "guides.json"), \
+                    patch.object(clips, "settings", return_value=dict(clips.DEFAULTS, times="17:00,22:00", **on)), \
+                    patch.object(g, "settings", return_value=dict(g.DEFAULTS, tip_times="15:00", **on)):
+                return ys.work_left(now, d / "held.json")
+
+    def test_until_every_time_is_filled_and_scheduled(self):
+        at6, all_clips = datetime(2026, 12, 10, 6, 0), ["17:00", "22:00"]
+        self.assertTrue(self.left(at6, ["17:00"], ["15:00"]))                   # the 10 PM clip isn't made yet
+        self.assertTrue(self.left(at6, all_clips, []))                          # the tip isn't
+        self.assertTrue(self.left(at6, all_clips, ["15:00"], [{"state": "private", "at": ts(17)}]))
+        self.assertFalse(self.left(at6, all_clips, ["15:00"], [{"state": "scheduled", "at": ts(17)}]))
+        self.assertFalse(self.left(datetime(2026, 12, 10, 4, 0)))               # before the batch: nothing to do yet
+
+
 class GateTests(unittest.TestCase):
     def test_a_scheduled_post_counts_at_its_time(self):
         cfg = {"accounts": {"youtube": {"niche": "gta", "per_day": 2, "gap_min": 20}}, "paused": [], "recheck_h": 6}

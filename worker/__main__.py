@@ -119,7 +119,8 @@ def cmd_run(args) -> int:
     # Monday 09:00: one text with last week's views per platform and what to change (worker/social_scorecard.py).
     from worker.social_scorecard import ScorecardService
     ScorecardService(logging.getLogger("jarvis.worker").info).start()
-    # One always-open Chrome per posting account (TikTok, Instagram, YouTube), parked off screen (worker/social_gate.py).
+    # One Chrome per posting account, parked off screen: TikTok's and Instagram's stay open, YouTube's is closed as soon
+    # as the day's videos are scheduled (worker/social_gate.py).
     from worker.social_gate import KeeperService
     KeeperService(logging.getLogger("jarvis.worker").info).start()
     # The checker: what each crew says it did (listed, posted, applied) is checked against the real site before it

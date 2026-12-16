@@ -36,9 +36,13 @@ class GateTests(unittest.TestCase):
             for profile in (gate.PROFILES["instagram"], gate.PROFILES["tiktok"]):
                 with self.assertRaises(gate.Blocked):
                     gate.open_profile(object(), profile, visible=False, legacy=legacy)
-            gate.KeeperService(log=lambda m: None).run_once()      # reopens YouTube only
-            opened = [c.args[0] for c in ensure.call_args_list]
-            self.assertEqual([Path(x).name for x in opened], ["youtube_profile"])
+            gate.KeeperService(log=lambda m: None).run_once()      # YouTube's is only opened for work
+            ensure.assert_not_called()
+        with patch.object(gate, "settings", return_value=dict(gate.DEFAULTS, paused=["instagram"], on_demand=["youtube"])), \
+                patch.object(gate, "ensure") as ensure, patch.object(gate, "running", return_value=""), \
+                patch.object(gate, "hide"), patch.object(gate.time, "sleep"):
+            gate.KeeperService(log=lambda m: None).run_once()
+            self.assertEqual([Path(c.args[0]).name for c in ensure.call_args_list], ["tiktok_profile"])
             legacy.assert_not_called()
             launch.assert_not_called()
 
@@ -123,3 +127,54 @@ class ChromeTests(unittest.TestCase):
     def test_fixed_ports(self):
         self.assertEqual(gate.port_for(Path("/a/instagram_profile")), 9302)
         self.assertTrue(9310 <= gate.port_for(Path("/a/other")) < 9390)
+
+
+class OnDemandTests(unittest.TestCase):
+    """12-15: the YouTube Chrome closes once the day's videos are scheduled."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.profile = Path(self.tmp.name) / "youtube_profile"
+        self.profile.mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def close(self, used_ago=3600.0, busy=False, left=False, front=False, tabs=(), alive=True, frozen=False):
+        (self.profile / gate.USE_FILE).unlink(missing_ok=True)
+        if used_ago is not None:
+            gate.mark_use(self.profile, busy)
+        now = time.time() + (used_ago or 0)
+        with patch.object(gate, "PROFILES", {"youtube": self.profile}), patch.object(gate, "settings", return_value=gate.DEFAULTS), \
+                patch.object(gate, "_alive", return_value=alive), patch.object(gate, "frozen", return_value=frozen), \
+                patch.object(gate, "_work_left", return_value=left), patch.object(gate, "in_front", return_value=front), \
+                patch.object(gate, "other_tabs", return_value=list(tabs)), \
+                patch.object(gate, "quit_chrome", return_value=True) as quit_:
+            closed = gate.KeeperService(log=lambda m: None).close_idle(now)
+        self.assertEqual(quit_.called, bool(closed))
+        return closed
+
+    def test_closes_when_everything_is_scheduled(self):
+        self.assertEqual(self.close(used_ago=90), ["youtube"])
+        self.assertEqual(self.close(used_ago=None), ["youtube"])       # one left open by the old keeper
+
+    def test_stays_open_between_the_batch_s_videos_but_not_for_long(self):
+        self.assertEqual(self.close(used_ago=90, left=True), [])
+        self.assertEqual(self.close(used_ago=16 * 60, left=True), ["youtube"])
+
+    def test_never_closed_under_someone(self):
+        self.assertEqual(self.close(used_ago=1800, busy=True), [])     # an upload is running (this process is alive)
+        self.assertEqual(self.close(used_ago=30), [])
+        self.assertEqual(self.close(front=True), [])
+        self.assertEqual(self.close(tabs=["https://forms.google.com/x"]), [])
+        self.assertEqual(self.close(frozen=True), [])
+        self.assertEqual(self.close(alive=False), [])
+
+    def test_a_dead_process_s_mark_doesn_t_hold_it(self):
+        (self.profile / gate.USE_FILE).write_text(gate.json.dumps({"pid": 99999999, "at": time.time()}))
+        self.assertFalse(gate.last_use(self.profile)[0])
+
+    def test_starts_on_a_blank_page(self):
+        with patch.object(gate, "settings", return_value=gate.DEFAULTS):
+            self.assertEqual(gate.home_for(Path("/a/youtube_profile")), "about:blank")
+            self.assertEqual(gate.home_for(Path("/a/tiktok_profile")), gate.HOMES["tiktok"])
