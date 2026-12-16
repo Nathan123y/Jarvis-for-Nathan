@@ -1305,10 +1305,10 @@ def youtube_upload(rec: dict, cfg: Optional[dict] = None, log: Callable = print,
             except Exception:
                 kids.evaluate("e => e.click()")
             try:                                                # tags and the altered-content answer sit under "Show more"
-                pg.locator("#toggle-button").first.click(timeout=8000)
+                pg.locator("#toggle-button").first.click(timeout=30000)
                 pg.wait_for_timeout(1200)
                 tags = pg.locator("#tags-container input#text-input, ytcp-form-input-container#tags-container input").first
-                tags.click(timeout=8000)
+                tags.click(timeout=30000)
                 pg.keyboard.insert_text(",".join(rec.get("tags") or [])[:450] + ",")
             except Exception:
                 log("guides: couldn't add the tags")
