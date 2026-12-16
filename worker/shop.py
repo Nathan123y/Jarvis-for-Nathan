@@ -625,10 +625,23 @@ def clean_idea(idea: dict) -> dict:
 
 
 # ── artwork ──────────────────────────────────────────────────────────────────
+def see_through(img) -> bool:
+    """Was it drawn on a transparent background (a real share of the picture is clear)?"""
+    if "A" not in img.getbands():
+        return False
+    clear = sum(img.getchannel("A").histogram()[:9])
+    return clear > 0.1 * img.width * img.height
+
+
 def cut_background(img, tolerance: int = 38):
     """The white around the illustration becomes transparent (flood-filled from the edges, so white
-    inside the drawing stays)."""
+    inside the drawing stays). One drawn on a transparent background only has its alpha made clean."""
     from PIL import Image, ImageDraw
+    if see_through(img):                                   # the model's "solid" is 250-253 and its "clear" up to 8
+        img = img.convert("RGBA")
+        img.putalpha(img.getchannel("A").point(lambda a: 0 if a <= 8 else 255 if a >= 247 else a))
+        img = drop_specks(img)
+        return img.crop(img.getbbox())
     img = img.convert("RGBA")
     w, h = img.size
     marker = (255, 0, 255, 0)
@@ -693,10 +706,14 @@ ART_STYLE = (" Bold flat vector sticker illustration, thick clean dark outlines,
 CHATGPT_ART = (
     "Use your image generation tool to draw ONE picture and save it as {name} in the current directory (square, 1024x1024): "
     "{scene}. T-shirt illustration: bold clean dark outlines, a few flat punchy colours, one centred subject shown whole "
-    "with space around it, a compact pose without see-through gaps between its parts. The background is plain pure white "
-    "(#FFFFFF) from edge to edge: no shadow under it, no ground, no scenery, no border. No text, letters, numbers, logos, "
+    "with space around it, a compact pose. The background is fully transparent (a real PNG alpha channel: use the image "
+    "tool's transparent background option), also inside any gap the subject encloses, such as between antlers: no white "
+    "box, no checkerboard, no shadow under it, no ground, no scenery, no border. No text, letters, numbers, logos, "
     "badges with lettering, signature or watermark anywhere, even if the description above mentions one. Draw it once, "
     "don't write any code. When it is saved, reply with just the file name.")
+# the Designer asks every drawing for a white background (flux needs it); ChatGPT is asked for a transparent one, which
+# leaves no white in the gaps the subject encloses (12-16: two white spots between a buck's antlers)
+WHITE_GROUND = re.compile(r"\b(?:isolated )?(?:on|against) an? (?:(?:plain|pure|solid|clean|bright),? )*white background\b", re.I)
 ART_CHECK = """You check a drawing before it is printed on T-shirts and gifts and sold. An AI image model drew it for
 this design:
 - the slogan (we print it ourselves beside the picture; it must NOT be in the picture): "{slogan}"
@@ -724,7 +741,10 @@ def art_problems(look: Callable, raw: bytes, idea: dict, audience: Optional[str]
     """The major problems one look finds in a drawing ([] = it's fine); None when nobody could look."""
     from PIL import Image
     try:
-        im = Image.open(io.BytesIO(raw)).convert("RGB")
+        im = Image.open(io.BytesIO(raw))
+        if see_through(im):                                # shown on white, as the check expects
+            im = Image.alpha_composite(Image.new("RGBA", im.size, "white"), im.convert("RGBA"))
+        im = im.convert("RGB")
         im.thumbnail((768, 768))
         buf = io.BytesIO()
         im.save(buf, "JPEG", quality=85)
@@ -1136,8 +1156,8 @@ class Clients:
     def draw_best(self, prompt: str) -> bytes:
         """The same drawing by ChatGPT (the user's plan, never a metered key); about a minute each."""
         from worker.coloring_book import codex_draw
-        name = "art.png"
-        return codex_draw(CHATGPT_ART.format(name=name, scene=prompt.strip().rstrip(".")), [name], timeout=420)[name]
+        name, scene = "art.png", WHITE_GROUND.sub("isolated", prompt.strip().rstrip("."))
+        return codex_draw(CHATGPT_ART.format(name=name, scene=scene), [name], timeout=420)[name]
 
     def look(self, image: bytes, prompt: str) -> Optional[dict]:
         """One look at a picture by the smart model (Claude on the membership, then Gemini): its JSON answer, None if
