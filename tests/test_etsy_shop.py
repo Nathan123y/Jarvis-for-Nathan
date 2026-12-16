@@ -668,6 +668,26 @@ class MarketplaceTitleTests(_Base):
         rec = dict(self.REC, style="sweater")
         self.assertTrue(ws.channel_title(rec, "Ugly Christmas Sweater", "etsy").startswith("Ugly Christmas Sweater, "))
 
+    def test_a_holiday_design_always_says_its_holiday(self):
+        rec = {"title": "Software Engineer Gift", "slogan": "BEST LISTENER I'VE EVER DATED", "season": "valentines",
+               "made": ws.WHOLE_TAGS + 1, "tags": ["programmer valentine", "software engineer", "funny coder gift",
+                                                   "valentines for him", "developer humor"]}
+        ebay = ws.channel_title(rec, "T-Shirt", "ebay")
+        self.assertTrue(ebay.startswith("Funny Programmer Valentine T-Shirt Best Listener"))   # a whole 20-letter tag leads
+        rec["tags"] = rec["tags"][1:]
+        ebay = ws.channel_title(rec, "T-Shirt", "ebay")
+        self.assertIn("Valentines Day", ebay)
+        self.assertLessEqual(len(ebay), 80)
+        self.assertIn("Valentines For Him", ws.channel_title(rec, "T-Shirt", "tiktok"))
+        rec.pop("season")
+        self.assertNotIn("Valentines Day", ws.channel_title(rec, "T-Shirt", "ebay"))
+
+    def test_a_long_title_is_cut_between_words(self):
+        long = "Funny Software Engineer Valentines Day Gift, Best Listener I've Ever Dated, Rubber Duck Debugging Programmer Humor"
+        cut = ws.whole_words(long, 110)
+        self.assertTrue(cut.endswith("Debugging Programmer"))
+        self.assertEqual(ws.whole_words("Short  one", 110), "Short one")
+
     def test_our_own_shop_keeps_the_designs_title(self):
         self.assertEqual(ws.channel_title(self.REC, "Mug", "popup"), ws.listing_title(self.REC["title"], "Mug", 140))
 
