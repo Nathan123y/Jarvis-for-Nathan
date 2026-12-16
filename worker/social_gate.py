@@ -13,12 +13,17 @@ Every post to TikTok, Instagram or YouTube goes through here, whichever bot make
 - paused: accounts the user switched off (12-01: TikTok and Instagram, until their appeals are approved). Nothing
   opens a paused account's Chrome at all: no posts, no stats reads, no warm-up, no keeper reopening the window.
   `python3 -m worker.social_gate pause|resume <platform>`.
+- on_demand: accounts whose Chrome is open only while it has work (12-15, the user: "for the youtube content schedule
+  everything on the channel then close the tab u have open so my computer doesnt lag"). YouTube: it's started for an
+  upload or a schedule and quit once the day's videos are all scheduled; the keeper doesn't reopen it.
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import random
+import signal
 import socket
 import subprocess
 import sys
@@ -42,7 +47,8 @@ DEFAULTS = {"real_chrome": True,
                          "youtube": {"niche": "gta", "per_day": 16, "gap_min": 20}},
             "recheck_h": 6,                 # a frozen account is looked at again after this long
             "browse": True,
-            "paused": []}                   # platforms the user switched off: their Chrome is never opened
+            "paused": [],                   # platforms the user switched off: their Chrome is never opened
+            "on_demand": ["youtube"]}       # their Chrome is open only while there's something to upload or schedule
 NAMES = {"tiktok": "TikTok", "instagram": "Instagram", "youtube": "YouTube"}
 
 
@@ -236,6 +242,7 @@ class _RealContext:
         self._browser, self._profile, self._park = browser, profile, park_on_close
         self._ctx = browser.contexts[0]
         self._page = self._ctx.new_page()
+        mark_use(profile, True)
 
     def __getattr__(self, name):
         return getattr(self._ctx, name)
@@ -264,6 +271,7 @@ class _RealContext:
                 hide(self._profile)
             except Exception:
                 pass
+        mark_use(self._profile, False)
 
 
 PROFILES = {"tiktok": ROOT / "memory" / "tiktok_profile", "instagram": ROOT / "memory" / "instagram_profile",
@@ -280,6 +288,47 @@ def port_for(profile: Path) -> int:
 
 def platform_of(profile: Path) -> str:
     return next((k for k, v in PROFILES.items() if Path(v).name == Path(profile).name), "")
+
+
+def on_demand(profile: Path, cfg: Optional[dict] = None) -> bool:
+    return platform_of(profile) in ((cfg or settings()).get("on_demand") or [])
+
+
+def home_for(profile: Path) -> str:
+    """The page the account's Chrome starts on: the site for an always-open one, nothing for one that's only open to
+    work (the bot opens its own tab, and Studio's home page is heavy)."""
+    return "about:blank" if on_demand(profile) else HOMES.get(platform_of(profile), "about:blank")
+
+
+USE_FILE = ".jarvis_use.json"       # inside each profile folder: who is driving its Chrome, and when it was last used
+USE_MAX_H = 3                       # a "busy" mark older than this is a crash's leftover (an upload waits 1 h at most)
+
+
+def mark_use(profile: Path, busy: bool) -> None:
+    """A file, not a variable: uploads are also run by hand from another process, and the worker mustn't quit the
+    Chrome under them."""
+    try:
+        (Path(profile) / USE_FILE).write_text(json.dumps({"pid": os.getpid() if busy else 0, "at": time.time()}))
+    except OSError:
+        pass
+
+
+def last_use(profile: Path, now: Optional[float] = None) -> tuple[bool, float]:
+    """(someone is driving it right now, when it was last used; 0 = never)."""
+    try:
+        st = json.loads((Path(profile) / USE_FILE).read_text())
+        pid, at = int(st.get("pid") or 0), float(st.get("at") or 0)
+    except (OSError, ValueError, AttributeError, TypeError):
+        return False, 0.0
+    if pid and (now or time.time()) - at < USE_MAX_H * 3600:
+        try:
+            os.kill(pid, 0)
+            return True, at
+        except ProcessLookupError:
+            pass
+        except OSError:
+            return True, at
+    return False, at
 
 
 def _commands() -> list[str]:
@@ -330,7 +379,7 @@ def launch(profile: Path, size=(1280, 900), home: str = "about:blank") -> None:
                       "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
                       "--disable-background-timer-throttling", home],
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-    end = time.time() + 60
+    end = time.time() + 120                     # a busy Mac took over a minute (12-15 14:33)
     while time.time() < end:
         if _alive(port):
             return
@@ -347,7 +396,7 @@ def ensure(profile: Path, size=(1280, 900), take_over: bool = True) -> bool:
         if not take_over:
             return False
         _quit_leftover(profile)
-    launch(profile, size, HOMES.get(platform_of(profile), "about:blank"))
+    launch(profile, size, home_for(profile))
     return True
 
 
@@ -388,11 +437,56 @@ def drop_stuck_tabs(port: int) -> int:
     return len(stuck)
 
 
-def hide(profile: Path) -> None:
-    """Hide the account's Chrome (like Cmd+H) so it stays out of the way; it keeps working hidden."""
+def _pid(profile: Path) -> int:
+    """The main process of the account's Chrome (its helpers carry --type=), 0 when it isn't running."""
     r = subprocess.run(["pgrep", "-f", "--", f"--user-data-dir={profile} .*--remote-debugging-port={port_for(profile)}"],
                        capture_output=True, text=True)
-    for pid in r.stdout.split()[:1]:
+    return int((r.stdout.split() or ["0"])[0])
+
+
+def in_front(profile: Path) -> bool:
+    """The user is looking at this Chrome right now."""
+    try:
+        r = subprocess.run(["osascript", "-e", 'tell application "System Events" to get frontmost of (first process whose '
+                            f'unix id is {_pid(profile)})'], capture_output=True, text=True, timeout=10)
+        return r.stdout.strip() == "true"
+    except Exception:
+        return False
+
+
+OWN_PAGES = ("about:blank", "chrome://", "https://studio.youtube.com", "https://www.youtube.com")
+
+
+def other_tabs(port: int) -> list[str]:
+    """Tabs the bots didn't open (a form the user is filling in, a console page)."""
+    try:
+        tabs = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=5).read())
+    except Exception:
+        return []
+    return [t["url"] for t in tabs if t.get("type") == "page" and t.get("url") and not t["url"].startswith(OWN_PAGES)]
+
+
+def quit_chrome(profile: Path, wait_s: float = 30) -> bool:
+    """Quit the account's Chrome the normal way (it saves its sign-ins), never by force. True = it's gone."""
+    pid = _pid(profile)
+    if not pid:
+        return True
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        pass
+    end = time.time() + wait_s
+    while time.time() < end:
+        if not _pid(profile):
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def hide(profile: Path) -> None:
+    """Hide the account's Chrome (like Cmd+H) so it stays out of the way; it keeps working hidden."""
+    pid = _pid(profile)
+    if pid:
         subprocess.run(["osascript", "-e", f'tell application "System Events" to set visible of (first process whose '
                         f'unix id is {pid}) to false'], capture_output=True, timeout=10)
 
@@ -434,12 +528,15 @@ def attach(p, port: int, timeout: float = 60000):
 
 
 def real_chrome(p, profile: Path, visible: bool, size=(1280, 900)):
-    """Connect to the account's always-open Chrome (starting it if needed). visible = put it on screen for the
+    """Connect to the account's Chrome (starting it if needed). visible = put it on screen for the
     user (a sign-in), and park it again afterwards. A frozen account's window stays on screen so the code can go in."""
     profile = Path(profile)
     _refuse_paused(profile)
+    fresh = running(profile) != "ours"
     ensure(profile, size)
-    _ensure_window(port_for(profile), HOMES.get(platform_of(profile), "about:blank"))
+    _ensure_window(port_for(profile), home_for(profile))
+    if fresh and not visible:
+        hide(profile)                           # a starting Chrome comes to the front
     browser = attach(p, port_for(profile))
     ctx = _RealContext(browser, profile, park_on_close=visible)
     pg = ctx.pages[0]
@@ -450,14 +547,27 @@ def real_chrome(p, profile: Path, visible: bool, size=(1280, 900)):
     return ctx
 
 
+def _work_left(platform: str) -> bool:
+    if platform != "youtube":
+        return False
+    try:
+        from worker import yt_schedule
+        return yt_schedule.work_left()
+    except Exception:
+        return False
+
+
 class KeeperService:
-    """Keeps every account's Chrome open (it may have crashed, or Chrome updated and quit). Never takes a profile
-    away from something else using it."""
+    """Keeps the always-open accounts' Chromes open (one may have crashed, or Chrome updated and quit) and closes the
+    on-demand ones when their work is done. Never takes a profile away from something else using it."""
     PASS_SECONDS = 600
+    CLOSE_SECONDS = 60          # how often an on-demand Chrome is looked at, and how long it's left after its last use
+    BETWEEN_MIN = 15            # while the morning batch still has videos to make, it may wait this long for the next one
 
     def __init__(self, log: Callable[[str], None] = print):
         self.log = log
         self._stop = __import__("threading").Event()
+        self._left: dict = {}
 
     def start(self) -> None:
         __import__("threading").Thread(target=self._run, daemon=True, name="account-chromes").start()
@@ -466,9 +576,16 @@ class KeeperService:
         self._stop.set()
 
     def _run(self) -> None:
+        opened = 0.0
         while True:
-            self.run_once()
-            if self._stop.wait(self.PASS_SECONDS):
+            if time.time() - opened >= self.PASS_SECONDS:
+                opened = time.time()
+                self.run_once()
+            try:
+                self.close_idle()
+            except Exception as exc:
+                self.log(f"gate: the idle Chromes' pass failed: {exc!r}")
+            if self._stop.wait(self.CLOSE_SECONDS):
                 return
 
     def run_once(self) -> None:
@@ -476,7 +593,7 @@ class KeeperService:
         if not cfg.get("real_chrome", True):
             return
         for plat, profile in PROFILES.items():
-            if paused(plat, cfg):
+            if paused(plat, cfg) or on_demand(profile, cfg):
                 continue
             try:
                 if running(profile) != "ours" and ensure(profile, take_over=False):
@@ -485,6 +602,43 @@ class KeeperService:
                     hide(profile)
             except Exception as exc:
                 self.log(f"gate: couldn't open the {NAMES[plat]} Chrome: {exc}")
+
+    def close_idle(self, now: Optional[float] = None) -> list[str]:
+        """Quit every on-demand Chrome with nothing left to do. Left open: one in use, one whose batch has more videos
+        coming within minutes, one showing a security page the user has to answer, one the user is looking at, and one
+        with a tab the bots didn't open."""
+        now, closed = now or time.time(), []
+        for plat in settings().get("on_demand") or []:
+            profile = PROFILES.get(plat)
+            if not profile or not _alive(port_for(profile)) or frozen(plat):
+                continue
+            busy, last = last_use(profile, now)
+            if busy or now - last < self.CLOSE_SECONDS:
+                continue
+            if now - last < self.BETWEEN_MIN * 60 and _work_left(plat):
+                continue
+            if in_front(profile):
+                continue
+            theirs = other_tabs(port_for(profile))
+            if theirs:
+                if self._left.get(plat) != theirs:
+                    self.log(f"gate: left the {NAMES[plat]} Chrome open, it has a tab that isn't ours: {theirs[0][:80]}")
+                self._left[plat] = theirs
+                continue
+            from worker.viral import BROWSER            # no upload may start while it's quitting
+            if not BROWSER.acquire(blocking=False):
+                continue
+            try:
+                if last_use(profile, now)[1] != last:   # used a moment ago after all
+                    continue
+                if quit_chrome(profile):
+                    closed.append(plat)
+                    self.log(f"gate: closed the {NAMES[plat]} Chrome, nothing left to upload or schedule")
+                else:
+                    self.log(f"gate: the {NAMES[plat]} Chrome didn't quit; trying again in a minute")
+            finally:
+                BROWSER.release()
+        return closed
 
 
 def open_profile(p, profile: Path, visible: bool, size=(1280, 900), legacy: Optional[Callable] = None):

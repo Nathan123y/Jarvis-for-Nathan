@@ -148,6 +148,22 @@ def _planned() -> int:
             + (n(g["tip_times"]) if g.get("enabled") and g.get("schedule_ahead") else 0))
 
 
+def work_left(now: Optional[datetime] = None, path: Optional[Path] = None) -> bool:
+    """Is there still a video to upload or schedule for today? The YouTube Chrome is closed once there isn't
+    (worker/social_gate.py)."""
+    from worker import clips, guides, viral
+    now = now or datetime.now()
+    if any(v.get("state") == "private" and float(v.get("at") or 0) > now.timestamp() for v in load(path)["videos"]):
+        return True
+    today = now.date().isoformat()
+    for mod, times_key, slots_key in ((clips, "times", "slots"), (guides, "tip_times", "tip_slots")):
+        cfg = mod.settings()
+        done = (viral.load_state(mod.STATE).get(slots_key) or {}).get(today, [])
+        if cfg.get("enabled") and cfg.get("schedule_ahead") and plan_slot(cfg[times_key], done, now, cfg.get("batch_time")):
+            return True
+    return False
+
+
 def publish_held(log: Callable = print, path: Optional[Path] = None, now: Optional[float] = None,
                  schedule: Callable = _schedule, make_public: Callable = _make_public,
                  is_public: Callable = _is_public, text: Callable = _text, planned: Callable = _planned) -> str:
