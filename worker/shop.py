@@ -4,7 +4,8 @@ Once a day (and on request) it:
   1. invents one design for a gift niche (Gemini, free): an illustration prompt, a short slogan, a title,
      a description and 13 Etsy tags. Brands, characters, celebrities, teams and lyrics are refused twice:
      in the prompt and by BLOCKED below, because copyright complaints are how print-on-demand shops get closed;
-  2. draws it (Cloudflare Workers AI, flux-1-schnell, free tier), has the drawing looked over and redrawn if it
+  2. draws it (ChatGPT through the Codex CLI on the user's plan, then Cloudflare Workers AI's free flux-1-schnell when
+     ChatGPT can't), has the drawing looked over and redrawn if it
      has a mistake a shopper would notice, cuts away the white background and sets the slogan with it in big
      capitals (worker/lettering.py), in the shape each product's print area wants;
   3. puts it on a T-shirt, a mug and a sticker in Printify, priced so each sale clears `profit` after
@@ -367,6 +368,9 @@ DEFAULTS = {"enabled": True, "designs_per_day": 1, "time": "06:00",  # live befo
             # the line a daily design that isn't a spin-off is made in (2026-12-10: "seller", the buyers eBay's sold
             # listings show buying at our price; "" = the plain meme-voice design)
             "daily_line": "seller",
+            # who draws: "chatgpt" (the user's ChatGPT plan, no extra cost; Cloudflare's free model steps in when it
+            # can't) or "flux" (Cloudflare only, as before 2026-12-16)
+            "art_engine": "chatgpt",
             # eBay "Free shipping" (2026-11-16): prices carry Printify's US postage. Turn on only together with free
             # shipping in Printify's eBay settings, or buyers pay postage twice
             "ebay_free_shipping": False,
@@ -677,6 +681,16 @@ def compose(art, slogan: str, width: int = DESIGN_W, layout: str = "tall", look:
 ART_STYLE = (" Bold flat vector sticker illustration, thick clean dark outlines, a few flat punchy colours, one centred "
              "subject shown whole, friendly eyes, plain pure white background, no shadow, no ground, no scenery, "
              "no text, no letters, no numbers, no watermark.")
+# ChatGPT's own brief (2026-12-16): flux drew a floor shadow, fake badge lettering or a head-on car on 41 of the 44
+# drawings of 12-15/16, which used up Cloudflare's free allowance (about 31 drawings a rolling day) and left 1-2 designs a
+# day; ChatGPT drew the same truck, Bigfoot and duck right the first time
+CHATGPT_ART = (
+    "Use your image generation tool to draw ONE picture and save it as {name} in the current directory (square, 1024x1024): "
+    "{scene}. T-shirt illustration: bold clean dark outlines, a few flat punchy colours, one centred subject shown whole "
+    "with space around it, a compact pose without see-through gaps between its parts. The background is plain pure white "
+    "(#FFFFFF) from edge to edge: no shadow under it, no ground, no scenery, no border. No text, letters, numbers, logos, "
+    "badges with lettering, signature or watermark anywhere, even if the description above mentions one. Draw it once, "
+    "don't write any code. When it is saved, reply with just the file name.")
 ART_CHECK = """You check a drawing before it is printed on T-shirts and gifts and sold. An AI image model drew it for
 this design:
 - the slogan (we print it ourselves beside the picture; it must NOT be in the picture): "{slogan}"
@@ -1101,6 +1115,12 @@ class Clients:
             raise RuntimeError(f"Cloudflare image failed ({r.status_code}): {r.text[:160]}")
         return base64.b64decode(r.json()["result"]["image"])
 
+    def draw_best(self, prompt: str) -> bytes:
+        """The same drawing by ChatGPT (the user's plan, never a metered key); about a minute each."""
+        from worker.coloring_book import codex_draw
+        name = "art.png"
+        return codex_draw(CHATGPT_ART.format(name=name, scene=prompt.strip().rstrip(".")), [name], timeout=420)[name]
+
     def look(self, image: bytes, prompt: str) -> Optional[dict]:
         """One look at a picture by the smart model (Claude on the membership, then Gemini): its JSON answer, None if
         nobody answered."""
@@ -1368,21 +1388,36 @@ class Shop:
     def draw_checked(self, idea: dict, audience: Optional[str]) -> tuple:
         """(the drawing, what to note on the design). Each drawing is looked over (art_problems) and drawn again while
         the look finds something a shopper would notice, up to ART_TRIES; if they're all flawed the design is put off
-        rather than sold with letters in the art or the wrong dog. With nobody to look, the drawing is used as it is."""
+        rather than sold with letters in the art or the wrong dog. With nobody to look, the drawing is used as it is.
+        ChatGPT draws; when it can't (its limit, no answer), Cloudflare's free model takes the tries that are left."""
         from worker import shop_agents
         look = getattr(self.c, "look", None)
-        found = []
-        for n in range(self.ART_TRIES):
-            raw = self.c.draw(idea["image_prompt"])
+        best = getattr(self.c, "draw_best", None) if self.cfg().get("art_engine") == "chatgpt" else None
+        found, error, n = [], None, 0
+        while n < self.ART_TRIES:
+            by = "chatgpt" if best else "flux"
+            try:
+                raw = (best or self.c.draw)(idea["image_prompt"])
+            except Exception as exc:
+                error = exc
+                if not best:
+                    break                                      # Cloudflare's daily allowance: the next try gets the same answer
+                self.log(f"shop: ChatGPT couldn't draw \"{idea.get('slogan')}\" ({str(exc)[:160]}); Cloudflare draws it")
+                best = None
+                continue
+            n += 1
+            noted = {"art_by": by}
             problems = art_problems(look, raw, idea, audience) if look else None
             if problems is None:
-                return raw, {}
+                return raw, noted
             if not problems:
-                return raw, {"art_checked": n + 1}             # which drawing passed
+                return raw, dict(noted, art_checked=n)         # which drawing passed
             found.append(problems)
-            self.log(f"shop: drawing {n + 1} for \"{idea.get('slogan')}\" has a flaw ({'; '.join(problems)[:160]})")
+            self.log(f"shop: drawing {n} for \"{idea.get('slogan')}\" has a flaw ({'; '.join(problems)[:160]})")
+        if not found:
+            raise error
         nb = shop_agents.load(self.nb_path)
-        shop_agents.problem(nb, f"Designer's drawing for \"{idea.get('slogan')}\" failed its check {self.ART_TRIES} times: "
+        shop_agents.problem(nb, f"Designer's drawing for \"{idea.get('slogan')}\" failed its check {len(found)} times: "
                                 f"{'; '.join(found[-1])[:120]}", self.clock)
         shop_agents.save(nb, self.nb_path)
         raise RuntimeError(f"the drawing kept coming out wrong ({'; '.join(found[-1])[:100]})")
