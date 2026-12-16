@@ -439,6 +439,18 @@ def _body(page) -> str:
         return ""
 
 
+def _puzzle(page) -> bool:
+    """A reCAPTCHA / hCaptcha picture puzzle is open on the page: only a person may answer it."""
+    for frame in page.query_selector_all("iframe[src*='recaptcha'][src*='bframe'], iframe[title*='challenge' i]"):
+        try:
+            box = frame.bounding_box()
+            if frame.is_visible() and box and box["y"] > -100 and box["height"] > 100:
+                return True
+        except Exception:
+            continue
+    return False
+
+
 def submit(page, get_code: Callable[[float], Optional[str]], timeout_s: float = 45, button: str = "button[type=submit]") -> None:
     started = time.time()
     try:
@@ -458,6 +470,8 @@ def submit(page, get_code: Callable[[float], Optional[str]], timeout_s: float = 
             return
         if REFUSED.search(text):
             raise Blocked("the site's robot check refused the automatic submit")
+        if _puzzle(page):                      # Skydio, 2026-12-16: the form was right, the puzzle waited behind "no confirmation"
+            raise Blocked("the site shows a picture puzzle to prove you're a person, so this one needs you")
         if not code_sent and CODE_ASKED.search(text):
             box = page.query_selector("input[id*=security], input[name*=security], input[id*=code], input[autocomplete=one-time-code]")
             if box:
