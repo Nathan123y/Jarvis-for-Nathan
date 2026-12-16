@@ -100,11 +100,13 @@ ASHBY_EXTRACT_JS = r"""() => {
     const lab = e => ((e.labels && e.labels[0] && e.labels[0].innerText) || '').trim();
     if (radios.length) { out.push({id: path, kind: 'radio', label, required, options: radios.map(lab), ids: radios.map(r => r.id)}); continue; }
     if (boxes.length > 1) { out.push({id: path, kind: 'checkboxes', label, required, options: boxes.map(lab), ids: boxes.map(r => r.id)}); continue; }
+    // Yes / No buttons keep a hidden checkbox behind them: looked for first, or a "No" reads as a box left unticked and
+    // the form won't submit (every Skydio application until 2026-12-16)
+    const yn = [...entry.querySelectorAll('button')].filter(b => /^(yes|no)$/i.test(b.innerText.trim()));
+    if (yn.length === 2) { out.push({id: path, kind: 'yesno', label, required, options: ['Yes', 'No']}); continue; }
     if (boxes.length === 1) { out.push({id: path, kind: 'checkboxes', label, required, options: ['Yes'], ids: [boxes[0].id]}); continue; }
     const file = entry.querySelector('input[type=file]');
     if (file) { out.push({id: path, input: file.id, kind: 'file', label, required}); continue; }
-    const yn = [...entry.querySelectorAll('button')].filter(b => /^(yes|no)$/i.test(b.innerText.trim()));
-    if (yn.length === 2) { out.push({id: path, kind: 'yesno', label, required, options: ['Yes', 'No']}); continue; }
     const e = entry.querySelector('textarea, input:not([type=hidden])');
     if (!e) continue;
     const kind = e.getAttribute('role') === 'combobox' ? 'select' : e.tagName === 'TEXTAREA' ? 'textarea'
@@ -400,8 +402,10 @@ def ashby_fill(page, fields: list[dict], answers: dict, docs: dict) -> list[str]
                     page.wait_for_timeout(2500)
             elif f["kind"] in ("radio", "checkboxes"):
                 want = v if isinstance(v, list) else [v]
+                # the best of all the options: one at a time, "Hispanic or Latino" also matches "White (Not Hispanic or Latino)"
+                one = pick(f["options"], str(want[0])) if f["kind"] == "radio" else None
                 for label, cid in zip(f["options"], f["ids"]):
-                    if pick([label], str(want[0])) if f["kind"] == "radio" else any(norm(label) == norm(x) for x in want):
+                    if label == one if f["kind"] == "radio" else any(norm(label) == norm(x) for x in want):
                         page.click(f'label[for="{cid}"]')
                         if f["kind"] == "radio":
                             break
