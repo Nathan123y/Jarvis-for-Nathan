@@ -1375,11 +1375,11 @@ def youtube_schedule(video_id: str, at: datetime, cfg: Optional[dict] = None, lo
             vis = pg.locator("ytcp-video-metadata-visibility").first
             vis.wait_for(state="visible", timeout=60000)
             pg.wait_for_timeout(2500)
-            vis.click(timeout=20000)
+            vis.click(timeout=45000)           # patient: while a clip is being cut, the Mac answers slowly
             pg.wait_for_timeout(1500)
-            pg.locator("#second-container-expand-button").first.click(timeout=10000)    # "Schedule"
+            pg.locator("#second-container-expand-button").first.click(timeout=45000)    # "Schedule"
             pg.wait_for_timeout(1200)
-            pg.locator("#datepicker-trigger").first.click(timeout=10000)
+            pg.locator("#datepicker-trigger").first.click(timeout=45000)
             pg.wait_for_timeout(1200)
             box = pg.locator("ytcp-date-picker input:visible, tp-yt-iron-dropdown input:visible").first
             box.fill(day)
@@ -1394,7 +1394,7 @@ def youtube_schedule(video_id: str, at: datetime, cfg: Optional[dict] = None, lo
             pg.screenshot(path=str(shot))                   # the dialog with the date and time in it
             if got_day != day or got_clock != clock:
                 raise RuntimeError(f"the schedule fields read {got_day!r} {got_clock!r}, not {day!r} {clock!r}; nothing saved")
-            pg.locator("#save-button, ytcp-button#save-button").last.click(timeout=20000)   # the dialog's Done
+            pg.locator("#save-button, ytcp-button#save-button").last.click(timeout=45000)   # the dialog's Done
             pg.wait_for_timeout(2500)
             _publish(pg, "#save", log, wait_min=3)          # the page's Save ("still checking" waits, never forces)
             pg.goto(url, wait_until="domcontentloaded", timeout=60000)
