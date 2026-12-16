@@ -397,6 +397,19 @@ class FormTests(unittest.TestCase):
         ia.ashby_fill(page, [f], {"r": "White (Not Hispanic or Latino)"}, {})
         page.click.assert_called_once_with('label[for="b"]')
 
+    def test_a_picture_puzzle_is_handed_to_the_user_at_once(self):
+        frame = MagicMock()
+        frame.is_visible.return_value = True
+        frame.bounding_box.return_value = {"x": 400, "y": 200, "width": 400, "height": 580}
+        page = MagicMock(url="https://jobs.ashbyhq.com/skydio/x/application")
+        page.inner_text.return_value = "Submit Application"
+        page.query_selector_all.return_value = [frame]
+        with self.assertRaisesRegex(ia.Blocked, "picture puzzle"):
+            ia.submit(page, lambda since: None, button=".b")
+        self.assertEqual(page.wait_for_timeout.call_count, 1)
+        frame.bounding_box.return_value = {"x": 0, "y": -9999, "width": 400, "height": 580}     # reCAPTCHA parks it off screen
+        self.assertFalse(ia._puzzle(page))
+
     def test_ashby_yes_no_buttons_are_not_read_as_a_tick_box(self):
         js = ia.ASHBY_EXTRACT_JS                                  # the buttons have a hidden checkbox behind them
         self.assertLess(js.index("yn.length === 2"), js.index("boxes.length === 1"))
