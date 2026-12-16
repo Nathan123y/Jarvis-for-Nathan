@@ -961,6 +961,41 @@ class PrintQualityTests(_Base):
         c.look = lambda image, prompt: None                                # nobody to look: the drawing is used
         self.assertNotIn("art_checked", s.make_design())
 
+    def test_chatgpt_draws_and_cloudflare_steps_in_when_it_cannot(self):
+        c = FakeClients(shops=[])
+        flux, best = [], []
+        c.draw = lambda prompt: flux.append(prompt) or _png()
+        c.draw_best = lambda prompt: best.append(prompt) or _png()
+        c.look = lambda image, prompt: {"ok": True, "problems": []}
+        s = self.shop(c)
+        rec = s.make_design()
+        self.assertEqual((len(best), len(flux), rec["art_by"], rec["art_checked"]), (1, 0, "chatgpt", 1))
+
+        def out_of_quota(prompt):
+            best.append(prompt)
+            raise RuntimeError("ChatGPT made no pages (exit 1): usage limit")
+        c.draw_best = out_of_quota
+        rec = s.make_design()
+        self.assertEqual((len(best), len(flux), rec["art_by"]), (2, 1, "flux"))    # asked once, then Cloudflare
+
+        flaw = {"ok": False, "problems": [{"kind": "background", "severity": "major", "what": "floor shadow"}]}
+        c.look = lambda image, prompt: flaw
+        c.draw_best = lambda prompt: best.append(prompt) or _png()
+        with self.assertRaisesRegex(RuntimeError, "coming out wrong"):
+            s.make_design()
+        self.assertEqual((len(best), len(flux)), (2 + s.ART_TRIES, 1))
+
+        def spent(prompt):
+            raise RuntimeError("Cloudflare image failed (429)")
+        c.draw, c.draw_best = spent, out_of_quota
+        with self.assertRaisesRegex(RuntimeError, "Cloudflare image failed"):
+            s.make_design()
+        s = self.shop(c, art_engine="flux")                                # switched off: ChatGPT isn't asked
+        asked = len(best)
+        with self.assertRaises(RuntimeError):
+            s.make_design()
+        self.assertEqual(len(best), asked)
+
     def test_listings_say_what_the_product_is_made_of_and_tags_keep_whole_words(self):
         html = ('<p>A classic tee.</p><div>.:Made with 100% Airlume combed and ring-spun cotton, a lightweight fabric.</div>'
                 '<br /><div>.:Available in two sizes: 11oz and 15oz</div><br /><div>.:Blank product sourced from China</div>'
