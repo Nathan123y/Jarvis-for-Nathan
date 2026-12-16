@@ -497,6 +497,15 @@ class LidAwakeTests(unittest.TestCase):
             k.update(True, {"ac": True}, 40, lid=True)
         self.assertTrue(k.lid_active)
 
+    def test_a_slow_pmset_is_not_blamed_on_the_sudo_rule(self):
+        import subprocess
+        k, run = self._keep()
+        run.side_effect = subprocess.TimeoutExpired("pmset", 10)          # 2026-12-15 12:29: the rule was there all along
+        with self.assertLogs("jarvis.worker", "WARNING") as seen:
+            k.update(True, {"ac": True}, 40, lid=True)
+        self.assertIn("TimeoutExpired", seen.output[0])
+        self.assertNotIn("sudoers", seen.output[0])
+
     def test_lid_mode_never_touches_pmset_unless_asked(self):
         k, run = self._keep()
         k.update(True, {"ac": True}, 40)

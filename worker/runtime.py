@@ -125,15 +125,18 @@ class KeepAwake:
             return
         if on and self._lid_failed and time.monotonic() - self._lid_failed < LID_RETRY_S:
             return
+        why = f"the sudoers rule {LID_RULE} is missing"
         try:
             done = self._run([*LID_CMD, "1" if on else "0"], capture_output=True, timeout=10).returncode == 0
-        except (OSError, subprocess.SubprocessError):
-            done = False
+            if not done and LID_RULE.exists():
+                why = "pmset refused"
+        except (OSError, subprocess.SubprocessError) as exc:
+            done, why = False, f"pmset didn't answer ({type(exc).__name__}), trying again in {LID_RETRY_S / 60:.0f} min"
         if done or not on:
             self._lid, self._lid_failed = on, 0.0     # a failed "off" has nothing to undo
             return
         if not self._lid_failed:
-            log.warning("could not keep the Mac awake with the lid closed: the sudoers rule %s is missing", LID_RULE)
+            log.warning("could not keep the Mac awake with the lid closed: %s", why)
         self._lid, self._lid_failed = False, time.monotonic()   # tried again after LID_RETRY_S
 
     def update(self, enabled: bool, power: dict, min_battery: int, pid: Optional[int] = None,
