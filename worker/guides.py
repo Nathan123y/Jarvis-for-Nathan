@@ -1373,8 +1373,11 @@ def youtube_schedule(video_id: str, at: datetime, cfg: Optional[dict] = None, lo
                 raise wv.NotLoggedIn("YouTube isn't logged in (run: python3 -m worker.guides login)")
             pg.goto(url, wait_until="domcontentloaded", timeout=60000)
             vis = pg.locator("ytcp-video-metadata-visibility").first
-            vis.wait_for(state="visible", timeout=60000)
+            vis.wait_for(state="visible", timeout=120000)
             pg.wait_for_timeout(2500)
+            shown = _plain(vis.inner_text(timeout=20000))
+            if "schedul" in shown.lower():                  # an earlier try saved it (its date and time were read back
+                return shown                                # first) and only the look after saving ran out of time (12-16)
             vis.click(timeout=45000)           # patient: while a clip is being cut, the Mac answers slowly
             pg.wait_for_timeout(1500)
             pg.locator("#second-container-expand-button").first.click(timeout=45000)    # "Schedule"
@@ -1399,7 +1402,7 @@ def youtube_schedule(video_id: str, at: datetime, cfg: Optional[dict] = None, lo
             _publish(pg, "#save", log, wait_min=3)          # the page's Save ("still checking" waits, never forces)
             pg.goto(url, wait_until="domcontentloaded", timeout=60000)
             vis = pg.locator("ytcp-video-metadata-visibility").first
-            vis.wait_for(state="visible", timeout=60000)
+            vis.wait_for(state="visible", timeout=120000)
             pg.wait_for_timeout(2500)
             shown = _plain(vis.inner_text(timeout=20000))
             if "schedul" not in shown.lower():

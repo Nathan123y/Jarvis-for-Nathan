@@ -323,5 +323,23 @@ class StatsTests(unittest.TestCase):
                 self.assertEqual(yt_stats._uploads()[0]["made"], ts(17))
 
 
+class AlreadyScheduledTests(unittest.TestCase):
+    def test_a_schedule_an_earlier_try_saved_is_not_set_again(self):
+        """12-16: the third try saved 5:00 PM, then ran out of time looking; the next would have set it again."""
+        from datetime import datetime
+        from unittest.mock import MagicMock, patch
+        from worker import guides
+        pg, ctx = MagicMock(), MagicMock()
+        ctx.pages = [pg]
+        vis = pg.locator.return_value.first
+        vis.inner_text.return_value = "Visibility\nScheduled"
+        with patch("playwright.sync_api.sync_playwright"), patch.object(guides, "_context", return_value=ctx), \
+                patch.object(guides, "logged_in", return_value=True), patch.object(guides, "_publish") as publish:
+            shown = guides.youtube_schedule("abc", datetime(2026, 12, 16, 17), log=lambda m: None)
+        self.assertIn("Scheduled", shown)
+        vis.click.assert_not_called()
+        publish.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
