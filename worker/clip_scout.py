@@ -77,6 +77,7 @@ DEFAULTS = {"enabled": True,
             "watches_per_pass": 3,
             "skip_titles": "meme,compilation,trailer,reaction,leak,rumor,news,review,before gta"}
 SEEN_KEEP = 4000
+BOT_REST_H = 6      # YouTube's "confirm you're not a bot" is a no: it isn't asked again (12-16: six videos in a row in 73 s)
 
 
 def settings() -> dict:
@@ -452,6 +453,8 @@ def live_room(ch: str, scores: dict, waiting: list[float], stock: int) -> int:
 
 
 class Scout:
+    bot_check = False                                           # YouTube said "confirm you're not a bot" this pass
+
     def __init__(self, log: Callable[[str], None] = print):
         self.log = log
         self.taps: dict[str, Tap] = {}
@@ -491,12 +494,16 @@ class Scout:
             if not early:
                 got += self.twitch(cfg, names, seen, (room + 2) // 3)   # a share each, so one site can't crowd out the others
                 got += self.kick(cfg, names, seen, (room + 2) // 3)
-            got += self.youtube(cfg, names, seen, room - got, early)
+            if (now or time.time()) >= float(st.get("yt_rest_until") or 0):
+                got += self.youtube(cfg, names, seen, room - got, early)
             if got < room and not early:
                 got += self.twitch(cfg, names, seen, room - got)
         finally:
             st = wv.load_state(clips.STATE)
             st["scout_seen"] = sorted(seen)[-SEEN_KEEP:] if len(seen) > SEEN_KEEP else sorted(seen)
+            if self.bot_check:
+                st["yt_rest_until"] = (now or time.time()) + BOT_REST_H * 3600
+                self.bot_check = False
             wv.save_state(st, clips.STATE)
         if got:
             self.log(f"scout: fetched {got} clip(s) into the inbox")
@@ -777,6 +784,10 @@ class Scout:
             except Exception as exc:                            # download is tried again next pass
                 if took or "confirm your age" in str(exc):      # ...unless one moment already came down, or the
                     seen.add(f"yt:{e['id']}")                   # video is age-restricted (it never will come down)
+                if "not a bot" in str(exc):
+                    self.bot_check = True
+                    self.log(f"scout: YouTube asked for a person, so its videos are left alone for {BOT_REST_H} hours")
+                    break
                 self.log(f"scout: couldn't fetch from the YouTube video {e['id']} ({str(exc)[:80]})")
         return got
 
