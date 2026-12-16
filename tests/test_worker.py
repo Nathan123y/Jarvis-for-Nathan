@@ -499,6 +499,7 @@ class LaunchdTests(unittest.TestCase):
         self.assertEqual(p["ProgramArguments"], ["/usr/bin/python3", "-u", "-m", "worker", "run"])
         self.assertEqual((p["WorkingDirectory"], p["RunAtLoad"]), ("/r", True))
         self.assertEqual(p["KeepAlive"], {"SuccessfulExit": False})
+        self.assertEqual((p["ProcessType"], p["Nice"]), ("Standard", 10))       # launchd's "Background" can't be lifted
 
     def test_install_writes_loads_and_explains_limits(self):
         lines = launchd.install(python="/py", repo=Path("/r"), log=self.home / "logs" / "w.log", home=self.home, uid=501, launchctl=self.lc)
