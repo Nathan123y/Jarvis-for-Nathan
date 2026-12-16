@@ -390,6 +390,18 @@ class FormTests(unittest.TestCase):
         self.assertIsNone(ia.pick(["Yes", "No"], "maybe"))
         self.assertEqual(ia.pick(["United States +1", "United Kingdom +44"], "United States"), "United States +1")
 
+    def test_a_race_question_gets_the_whole_answer_not_the_first_option_inside_it(self):
+        opts = ["Hispanic or Latino", "White (Not Hispanic or Latino)", "Asian (Not Hispanic or Latino)", "Decline to self-identify"]
+        f = {"id": "r", "kind": "radio", "label": "Race", "required": False, "options": opts, "ids": ["a", "b", "c", "d"]}
+        page = MagicMock()
+        ia.ashby_fill(page, [f], {"r": "White (Not Hispanic or Latino)"}, {})
+        page.click.assert_called_once_with('label[for="b"]')
+
+    def test_ashby_yes_no_buttons_are_not_read_as_a_tick_box(self):
+        js = ia.ASHBY_EXTRACT_JS                                  # the buttons have a hidden checkbox behind them
+        self.assertLess(js.index("yn.length === 2"), js.index("boxes.length === 1"))
+        self.assertFalse(ia._lone_no({"id": "g", "kind": "yesno", "options": ["Yes", "No"]}, {"g": "No"}))
+
 
 if __name__ == "__main__":
     unittest.main()
