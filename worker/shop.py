@@ -588,6 +588,12 @@ def price_for(cost_cents: int, profit: float) -> int:
     return int(math.ceil(dollars)) * 100 - 1
 
 
+def whole_words(text: str, limit: int) -> str:
+    """The text on one line within the limit, cut between words: our own shop showed "...Debugging Programmer H"."""
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[:limit + 1].rsplit(" ", 1)[0].rstrip(" ,-|&")
+
+
 def clean_idea(idea: dict) -> dict:
     """Etsy's limits (140-character title, 13 tags of 20 characters), and refuse anything off-limits."""
     if not isinstance(idea, dict) or not idea.get("image_prompt") or not idea.get("title"):
@@ -609,7 +615,7 @@ def clean_idea(idea: dict) -> dict:
     if len(slogan.split()) > 8:
         raise ValueError("the slogan is too long to print")
     out = {"niche": str(idea.get("niche") or "")[:80], "image_prompt": str(idea["image_prompt"])[:900],
-           "slogan": " ".join(slogan.split()), "title": " ".join(str(idea["title"]).split())[:110],
+           "slogan": " ".join(slogan.split()), "title": whole_words(str(idea["title"]), 110),
            "description": " ".join(str(idea.get("description") or "").split())[:600], "tags": tags[:13]}
     from worker import sweater
     motif = re.sub(r"[^a-z]+", "_", str(idea.get("motif") or "").lower()).strip("_")
@@ -911,6 +917,10 @@ def listing_title(base: str, product: str, limit: int) -> str:
 
 
 TITLE_V = 2                        # bump when channel_title changes, so listed products get the new title once
+WHOLE_TAGS = datetime(2026, 11, 11).timestamp()      # tags are cut at a word, never through one, from here on
+# what a holiday design's buyers type; the title always carries it (2026-12-16: 15 of 159 Christmas designs and the first
+# Valentine's one went to eBay without their holiday's name)
+HOLIDAY = {"christmas": "Christmas", "valentines": "Valentines Day", "halloween": "Halloween", "thanksgiving": "Thanksgiving"}
 SMALL = {"a", "an", "the", "of", "for", "and", "to", "in", "on", "my", "your", "with", "from", "is", "at"}
 
 
@@ -934,8 +944,9 @@ def channel_title(rec: dict, product: str, channel: str) -> str:
     - TikTok (80): read on a phone in a feed: the joke, the product, one gift phrase.
     Other channels (our own shop) keep the design's title."""
     limit = CHANNELS.get(channel, {}).get("title_max", 140)
-    # a 20-character tag from before 2026-11-10 may be cut mid-word ("funny christmas shir"): not title material
-    tags = [t for t in rec.get("tags") or [] if t and len(t) < 20]
+    # a 20-character tag from before 2026-11-10 may be cut mid-word ("funny christmas shir"): not title material. Later
+    # ones are whole ("programmer valentine" is 20 and the phrase its buyers type)
+    tags = [t for t in rec.get("tags") or [] if t and (len(t) < 20 or rec.get("made", 0) >= WHOLE_TAGS)]
     slogan = slogan_case(rec.get("slogan") or "").rstrip(".!,")
     if channel not in ("etsy", "ebay", "tiktok") or not tags:
         return listing_title(rec["title"], product, limit)
@@ -952,6 +963,9 @@ def channel_title(rec: dict, product: str, channel: str) -> str:
     if channel == "tiktok":
         limit = min(limit, 80)
         gift = next((_tc(t) for t in tags if "gift" in t), "")
+        day = HOLIDAY.get(rec.get("season") or "", "").lower().split()[:1]
+        if day and day[0].rstrip("s") not in f"{slogan} {head} {gift}".lower():       # the gift phrase that names the holiday
+            gift = next((_tc(t) for t in tags if day[0].rstrip("s") in t), gift)
         funny = "" if "funny" in gift.lower() else "Funny "
         base = f"{slogan} {head}" if slogan else head
         for extra in (f" | {funny}{gift}" if gift else "", f" | {gift}" if gift else "", ""):
@@ -966,6 +980,10 @@ def channel_title(rec: dict, product: str, channel: str) -> str:
         title = " ".join(first)
         if len(title) > limit:
             return listing_title(slogan or rec["title"], product, limit)
+        day = HOLIDAY.get(rec.get("season") or "")
+        if day and day.lower().split()[0].rstrip("s") not in title.lower() and len(f"{title} {day}") <= limit:
+            first += day.split()
+            title += " " + day
         seen = {_stem(w) for w in first}
         for tag in tags:                                   # then each search phrase's new words, whole or not at all
             new = [w.capitalize() for w in tag.split() if _stem(w) not in seen and w not in SMALL and len(w) > 2]
