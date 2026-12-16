@@ -142,6 +142,29 @@ class IdeaAndArtTests(unittest.TestCase):
         cx, cy = art.width // 2, art.height // 2
         self.assertEqual(art.getpixel((cx, cy)), (255, 255, 255, 255))                  # inner white: kept
 
+    def test_a_drawing_on_a_transparent_background_keeps_its_gaps_open(self):
+        img = Image.new("RGBA", (300, 300), (0, 0, 0, 0))
+        d = ImageDraw.Draw(img)
+        d.ellipse((60, 60, 240, 240), fill=(200, 90, 30, 252))                           # the model's "solid"
+        d.ellipse((100, 130, 130, 160), fill=(0, 0, 0, 3))                               # a gap right through it
+        d.ellipse((170, 130, 200, 160), fill=(255, 255, 255, 253))                       # a white part of the drawing
+        art = ws.cut_background(img)
+        self.assertEqual(art.size, (181, 181))
+        self.assertEqual(art.getpixel((55, 85))[3], 0)
+        self.assertEqual(art.getpixel((125, 85)), (255, 255, 255, 255))
+        self.assertEqual(art.getpixel((90, 30))[3], 255)
+        buf, shown = io.BytesIO(), []
+        img.save(buf, "PNG")
+        ws.art_problems(lambda jpg, prompt: shown.append(jpg) or {"ok": True, "problems": []}, buf.getvalue(),
+                        {"image_prompt": "a ball"}, None)
+        self.assertGreater(min(Image.open(io.BytesIO(shown[0])).getpixel((5, 5))), 240)   # the checker sees it on white
+
+    def test_chatgpt_is_not_asked_for_a_white_background(self):
+        sub = lambda t: ws.WHITE_GROUND.sub("isolated", t)
+        self.assertEqual(sub("A buck, centred, isolated on a plain pure white background. No text"), "A buck, centred, isolated. No text")
+        self.assertEqual(sub("a white duck on a white background"), "a white duck isolated")
+        self.assertEqual(sub("a goose with a white chest"), "a goose with a white chest")
+
     def test_slogan_is_set_under_the_art_at_print_width(self):
         design = ws.compose(ws.cut_background(Image.open(io.BytesIO(_png()))), "I PROMISE I HAVE ENOUGH PLANTS")
         self.assertEqual(design.width, ws.DESIGN_W)
