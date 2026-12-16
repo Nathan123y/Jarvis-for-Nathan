@@ -277,6 +277,31 @@ class ScoutOrderTests(unittest.TestCase):
         self.assertEqual(self._taps([.1] * 36)[0], 0)
         self.assertEqual(self._taps([.1] * 24, used=11)[0], 1)                     # Twitch took most of the room
 
+    def test_a_bot_check_stops_the_pass_and_rests_youtube(self):
+        cfg = dict(clip_scout.DEFAULTS, youtube="@TypicalGamer", youtube_search="", stock=12)
+        videos = [{"id": f"v{i}", "title": "GTA 6", "view_count": 9, "duration": 600} for i in range(5)]
+        asked, state = [], {}
+
+        def no(url):
+            asked.append(url)
+            raise RuntimeError("ERROR: [youtube] v0: Sign in to confirm you\u2019re not a bot. This helps protect")
+        sc = clip_scout.Scout.__new__(clip_scout.Scout)
+        sc.log, sc.taps = (lambda m: None), {}
+        with tempfile.TemporaryDirectory() as d, patch.object(clips, "INBOX", Path(d)), \
+                patch.object(clips, "inbox", return_value=[]), patch.object(clip_scout, "details", side_effect=no), \
+                patch.object(clip_scout, "listing", return_value=videos), patch.object(clip_scout, "video_ok", return_value=True), \
+                patch.object(sc, "twitch", return_value=0) as twitch, patch.object(sc, "kick", return_value=0), \
+                patch.object(clip_scout.wv, "load_state", side_effect=lambda p: dict(state)), \
+                patch.object(clip_scout.wv, "save_state", side_effect=lambda st, p: state.update(st)):
+            start = datetime(2026, 12, 16, 6).timestamp()
+            sc.run(cfg, start)
+            self.assertEqual(len(asked), 1)                                        # not the other four
+            sc.run(cfg, start + 3600)
+            self.assertEqual(len(asked), 1)
+            self.assertEqual(twitch.call_count, 4)                                 # the other sites go on
+            sc.run(cfg, start + clip_scout.BOT_REST_H * 3600)
+            self.assertEqual(len(asked), 2)
+
     def test_a_fixed_room_is_kept(self):
         self.assertEqual(self._taps([], room=1)[0], 1)
 
