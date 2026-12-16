@@ -82,6 +82,10 @@ def cmd_run(args) -> int:
         campaign.seed_schedules(w.db)
     w.install_signal_handlers()
     logging.getLogger("jarvis.worker").info("worker started pid=%s", os.getpid())
+    # In the background while someone is at the Mac, at full speed while nobody is (worker/step_aside.py).
+    from worker.step_aside import StepAside
+    aside = StepAside(logging.getLogger("jarvis.worker").info)
+    aside.start()
     # The AI phone line answers calls from here, so it works with the Jarvis window closed.
     # It stays off until it is turned on and set up (see worker/phone/service.py).
     from worker.phone.service import start_if_configured
@@ -149,6 +153,7 @@ def cmd_run(args) -> int:
     try:
         w.run_forever()
     finally:
+        aside.stop()
         texts.stop()
         checker.stop()
         brain_sleep.stop()

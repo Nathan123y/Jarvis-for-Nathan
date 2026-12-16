@@ -51,7 +51,8 @@ def build_plist(*, python: str, repo: Path, log: Path) -> dict:
         "ThrottleInterval": 30,
         "StandardOutPath": str(log),
         "StandardErrorPath": str(log),
-        "ProcessType": "Background",
+        "ProcessType": "Standard",                   # it goes to the background itself while someone's at the Mac
+        "Nice": 10,                                  # (worker/step_aside.py); the trading engines always go first
         "LowPriorityIO": True,
         "EnvironmentVariables": {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin"},
     }
