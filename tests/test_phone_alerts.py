@@ -370,6 +370,31 @@ class ScannerTests(_Base):
             "🪙 Memecoin bot sold DOGE/USD (trailing stop): +12.40 dollars (simulated).",
             "🪙 PEPE/USD is +24% since the memecoin bot bought it (simulated)."])
 
+    def test_memecoin_switched_off_means_no_memecoin_texts_or_lines(self):
+        # user, 2026-12-19: "stop giving me messages about memecoin stuff" -> "memecoin" in off; the bot itself keeps running
+        s = self.scanner(off=["memecoin"], meme_move=20)
+        beat = datetime.fromtimestamp(NOON).astimezone().isoformat()
+        status = {"heartbeat": beat, "equity": 1040, "first_equity": 1000,
+                  "positions": [{"symbol": "PEPE/USD", "opened": "x", "change_pct": 12}]}
+        trades = [{"kind": "buy", "symbol": "DOGE/USD", "usd": 100, "price": 0.21, "stop": 0.19}]
+        s.memecoin(trades_fn=lambda: trades, status_fn=lambda: status, hype_fn=lambda: None)
+        trades = trades + [{"kind": "sell", "symbol": "DOGE/USD", "why": "trailing stop", "pnl": 12.4}]
+        status["positions"][0]["change_pct"] = 40
+        s.memecoin(trades_fn=lambda: trades, status_fn=lambda: status, hype_fn=lambda: None)
+        self.assertEqual(self.sent, [])
+        self.now = datetime(2026, 10, 23, 13, 31).timestamp()
+        with patch("worker.sources.meme_status", return_value=status), patch("worker.sources.meme_trades", return_value=trades):
+            self.assertEqual(s.trading_daily(summary_fn=lambda: "Options: up $120 today."), "sent")
+        self.assertEqual(self.sent, ["📈 Paper trading today: Options: up $120 today."])
+        meme = MagicMock(return_value="Memecoin account $1,040.00")
+        with patch.object(s, "_meme_since", meme), patch.object(s, "_options_since", return_value=None), \
+                patch("worker.sources.money_week", return_value=None), patch("worker.sources.workouts_since", return_value=None), \
+                patch("worker.sources.calendar_events", return_value=None), \
+                patch("plugins.canvas_school.fetch_assignments", return_value=([], None)):
+            parts = s._gather_weekly(datetime(2026, 10, 25, 18, 5))
+        self.assertIsNone(parts["memecoin"])
+        meme.assert_not_called()
+
     def test_memecoin_profit_steps_are_texted(self):
         s = self.scanner(meme_profit_step=25)
         beat = datetime.fromtimestamp(NOON).astimezone().isoformat()
