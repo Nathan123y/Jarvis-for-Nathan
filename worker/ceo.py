@@ -89,6 +89,16 @@ def internships(base: Path = BASE) -> Optional[str]:
     return f"Internships: {shown or dict(c)}."
 
 
+def _meme_wanted() -> bool:
+    """False once memecoin texts are switched off in phone alerts (user, 2026-12-19: "stop giving me messages about memecoin
+    stuff"): the CEO text then leaves the memecoin account out too. The memecoin bot itself keeps running."""
+    try:
+        from core.phone_alerts import settings
+        return "memecoin" not in settings()["off"]
+    except Exception:
+        return True
+
+
 def money(base: Path = BASE) -> Optional[str]:
     out = []
     st = _read(base / "config" / "trading_day" / "state.json", {}) or {}
@@ -98,7 +108,7 @@ def money(base: Path = BASE) -> Optional[str]:
         out.append(f"day-trading ${float(seen['equity']):,.0f} ({pct:+.1f}%)")
     try:
         from worker import sources
-        m = sources.meme_status()
+        m = sources.meme_status() if _meme_wanted() else None
     except Exception:
         m = None
     if m and m.get("equity"):

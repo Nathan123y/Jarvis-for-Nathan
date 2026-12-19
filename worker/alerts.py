@@ -382,7 +382,8 @@ class Scanner:
         text = (summary_fn or sources.trading_summary)()
         meme = None
         try:
-            meme = self._meme_since(now - timedelta(days=1), "today")
+            if "memecoin" not in cfg["off"]:            # memecoin texts off = no memecoin line in the summary either
+                meme = self._meme_since(now - timedelta(days=1), "today")
         except Exception as exc:
             self.log(f"phone alerts: daily summary skipped the memecoin line: {exc!r}")
         if meme:
@@ -737,7 +738,7 @@ class Scanner:
         monday = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
         return {
             "trading": safe(trading, None),
-            "memecoin": safe(memecoin, None),
+            "memecoin": None if "memecoin" in self.cfg()["off"] else safe(memecoin, None),
             "grades": [g[1] for g in cur.get("grades_week") or [] if self.clock() - g[0] < 7 * 86400],
             "canvas": safe(canvas, []),
             "money": safe(lambda: sources.money_week(now.date()), None),

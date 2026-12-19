@@ -25,5 +25,15 @@ class CeoPage(unittest.TestCase):
         self.assertIn("Sales 7d: 1 ($22)", line)
 
 
+    def test_memecoin_line_is_left_out_once_memecoin_texts_are_off(self):
+        from unittest.mock import patch
+        meme = {"equity": 1040, "first_equity": 1000}
+        with tempfile.TemporaryDirectory() as d, patch("worker.sources.meme_status", return_value=meme):
+            with patch("core.phone_alerts.settings", return_value={"off": []}):
+                self.assertIn("memecoin $1,040", ceo.money(Path(d)))
+            with patch("core.phone_alerts.settings", return_value={"off": ["memecoin"]}):
+                self.assertIsNone(ceo.money(Path(d)))
+
+
 if __name__ == "__main__":
     unittest.main()
